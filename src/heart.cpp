@@ -63,9 +63,9 @@ ValveState valve(const DynamicValve& v,double rho,double dt,double dp,double xi,
 } // namespace
 
 CardiacLoop::CardiacLoop(std::span<const Station> tree,std::span<const RCR> loads,
-                         const HeartModel& m,unsigned steps)
+                         const HeartModel& m,unsigned steps,std::span<const Stenosis> stenoses)
     :model_(m),dt_(interval(m,steps)),scale_a_(scale(m.atrium)),scale_v_(scale(m.ventricle)),
-     steps_(steps),tree_(tree,loads,dt_,m.rho,m.initial_arterial_pa) {
+     steps_(steps),tree_(tree,loads,dt_,m.rho,m.initial_arterial_pa,stenoses) {
     state_.va=m.initial_atrial_m3;
     state_.vv=m.initial_ventricular_m3;
     state_.pven=m.initial_venous_pa;
@@ -86,7 +86,7 @@ HeartSample CardiacLoop::step() {
         s.vv=state_.vv+dt_*(s.qavv-s.qao);
         s.pa=s.ea*(s.va-m.atrium.v0)*(1-m.atrium.source_s_m3*s.qavv);
         s.pv=s.ev*(s.vv-m.ventricle.v0)*(1-m.ventricle.source_s_m3*s.qao);
-        s.pao=port.intercept+port.z0*s.qao;
+        s.pao=port.intercept+port.z0*s.qao+port.inlet.drop(s.qao);
         s.pven=port.venous_intercept-port.venous_resistance*s.qreturn;
         const auto a=valve(m.avv,m.rho,dt_,s.pa-s.pv,state_.xi_avv,state_.qavv);
         const auto v=valve(m.aortic,m.rho,dt_,s.pv-s.pao,state_.xi_ao,state_.qao);

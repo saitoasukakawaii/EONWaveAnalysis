@@ -1,5 +1,6 @@
 #include "csv.hpp"
 #include <eonwave/lesion.hpp>
+#include <eonwave/stenosis.hpp>
 #include <array>
 #include <iostream>
 #include <string_view>
@@ -9,7 +10,7 @@ using namespace eon::wave;
 using namespace eon::wave::csv;
 namespace {
 constexpr auto usage="eon-lesion MODEL.csv NEW_DIR [--reference FILE.csv] [--rho KG_M3]\n"
-    "  [--area M2 [--speed M_S --source NAME [--symmetric] [--floor REL] [--bins N] [--timing-bound S]]]\n";
+    "  [--area M2 [--stenosis LENGTH_M AREA_LOSS MU_PA_S KT] [--speed M_S --source NAME [--symmetric] [--floor REL] [--bins N] [--timing-bound S]]]\n";
 struct Beat {
     Series t;
     std::array<Series,6> channels;
@@ -55,6 +56,7 @@ int main(int argc,char** argv) try {
     Settings cfg;
     const char* reference=nullptr;
     Scalar area,speed;
+    std::optional<Stenosis> stenosis;
     std::string source;
     bool symmetric=false,spectral=false;
     for (int i=3;i<argc;++i) {
@@ -63,6 +65,11 @@ int main(int argc,char** argv) try {
         if (++i==argc) throw std::invalid_argument("missing option value");
         if (key=="--reference") reference=argv[i];
         else if (key=="--area") area=number(argv[i]);
+        else if (key=="--stenosis") {
+            if (stenosis || i+3>=argc) throw std::invalid_argument("expected one stenosis with four parameters");
+            stenosis=Stenosis{"",number(argv[i]),number(argv[i+1]),number(argv[i+2]),number(argv[i+3])};
+            i+=3;
+        }
         else if (key=="--rho") cfg.rho=number(argv[i]);
         else if (key=="--speed") speed=number(argv[i]);
         else if (key=="--source") source=argv[i];
@@ -72,7 +79,7 @@ int main(int argc,char** argv) try {
         else throw std::invalid_argument("unknown option "+key);
     }
     Beat model=read(argv[1]);
-    if (cfg.rho<=0 || (area && (!model.flow || *area<=0)) || (speed && !area) ||
+    if (cfg.rho<=0 || (area && (!model.flow || *area<=0)) || ((speed || stenosis) && !area) ||
         (!speed && (spectral || symmetric || !source.empty())))
         throw std::invalid_argument("check density, flow channels, area and wave speed");
     std::vector<WaveformErrors> errors;
@@ -105,6 +112,8 @@ int main(int argc,char** argv) try {
         auto site=[&](unsigned j){return analyze(model.t,model.channels[j],model.channels[j+3],v,cfg);};
         bins=lesion_spectrum(site(0),site(2),symmetric,cfg.relative_floor);
     }
+    StenosisLoss loss;
+    if (stenosis) loss=stenosis->coefficients(*area,cfg.rho);
     const fs::path dir=argv[2];
     if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
     auto summary=output(dir/"summary.csv");
@@ -152,6 +161,17 @@ int main(int argc,char** argv) try {
         }
         out.close();
     }
+    if (stenosis) {
+        auto out=output(dir/"stenosis.csv");
+        out<<"t,q_m3_s,viscous_pa,separation_pa,predicted_pa,observed_pa,power_w\n";
+        for (std::size_t i=0;i<model.t.size();++i) {
+            const double q=model.channels[3][i],dp=loss.drop(q);
+            if (!std::isfinite(dp*q) || !std::isfinite(dp)) throw std::overflow_error("stenosis overflow");
+            out<<model.t[i]<<','<<q<<','<<loss.linear*q<<','<<loss.quadratic*q*std::abs(q)
+               <<','<<dp<<','<<model.channels[0][i]-model.channels[2][i]<<','<<dp*q<<'\n';
+        }
+        out.close();
+    }
     auto report=output(dir/"report.md");
     report<<"# Lesion analysis\n\nOne synchronized beat, "<<model.t.size()<<" samples, "
           <<1/model.dt<<" Hz. No smoothing or alignment. Proximal minus distal mean pressure = "
@@ -162,6 +182,10 @@ int main(int argc,char** argv) try {
         <<" kg/m^3. Mean flux difference = "<<power->mean_loss_w<<" W. "
         "Instantaneous differences include storage. Interpretation as dissipation requires a periodic "
         "branch-free segment with balanced mean flow.\n\n";
+    if (stenosis) report<<"Signed quasi-steady loss from input proximal flow, Jin & Alastruey "
+        "(2021) coefficients. Length "<<stenosis->length_m<<" m, area loss fraction "<<stenosis->area_loss
+        <<", viscosity "<<stenosis->mu_pa_s<<" Pa s, Kt "<<stenosis->kt<<". "
+        "Observed drop uses the input pressure channels. No fit, inertia, storage or propagation delay.\n\n";
     if (speed) {
         report<<"Linear pressure separation, common speed "<<*speed<<" m/s from "<<source
               <<". Rectangular DFT, "<<bins.size()<<" positive bins, relative floor "<<cfg.relative_floor

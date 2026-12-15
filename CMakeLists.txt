@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.10.0 LANGUAGES CXX)
-add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp src/lesion.cpp)
+project(EONWaveAnalysis VERSION 0.11.0 LANGUAGES CXX)
+add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp src/lesion.cpp src/stenosis.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
 target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
 target_include_directories(WaveAnalysis PUBLIC
@@ -32,11 +32,16 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_executable(wave-tests tests/wave.cpp)
         target_link_libraries(wave-tests PRIVATE EON::WaveAnalysis)
         add_test(NAME analytical COMMAND wave-tests)
+        add_executable(stenosis-tests tests/stenosis.cpp)
+        target_link_libraries(stenosis-tests PRIVATE EON::WaveAnalysis)
+        add_test(NAME stenosis COMMAND stenosis-tests)
         add_executable(pulse-tests tests/pulse.cpp)
         target_link_libraries(pulse-tests PRIVATE EON::WaveAnalysis)
         add_test(NAME single_cycle COMMAND pulse-tests)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME stenosis_cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/stenosis_cli.py
+                     $<TARGET_FILE:eon-heart> $<TARGET_FILE:eon-lesion>)
             add_test(NAME lesion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lesion.py
                      $<TARGET_FILE:eon-lesion> $<TARGET_FILE:eon-periodic>)
             add_test(NAME closed_heart COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/heart.py

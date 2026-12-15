@@ -28,9 +28,11 @@ struct HeartSample {
 class CardiacLoop {
 public:
     CardiacLoop(std::span<const Station> tree,std::span<const RCR> loads,
-                const HeartModel& model,unsigned steps_per_beat);
+                const HeartModel& model,unsigned steps_per_beat,
+                std::span<const Stenosis> stenoses={});
     HeartSample step();
     TransientSample arterial_sample() const { return tree_.sample(); }
+    std::span<const StenosisSample> stenosis_samples() const { return tree_.stenosis_samples(); }
     double volume_error_m3() const;
 private:
     HeartModel model_;

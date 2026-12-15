@@ -8,8 +8,19 @@ using namespace eon::wave;
 using namespace eon::wave::csv;
 namespace {
 constexpr auto usage="eon-heart GRAPH.csv LOADS.csv HEART.csv NEW_DIR --resistance total|distal\n"
-                     "  [--beats N] [--steps N_PER_BEAT] [--stride N]\n";
+                     "  [--beats N] [--steps N_PER_BEAT] [--stride N] [--stenoses FILE.csv]\n";
 constexpr double mmhg=133.322387415,ml=1.e-6;
+std::vector<Stenosis> read_stenoses(const char* file) {
+    Csv csv(file);
+    if (csv.header!=Row{"id","length_m","area_loss","mu_pa_s","kt"})
+        throw std::invalid_argument("invalid stenoses header");
+    std::vector<Stenosis> data;
+    Row row;
+    while (csv.read(row))
+        data.push_back({row[0],number(row[1]),number(row[2]),number(row[3]),number(row[4])});
+    if (data.empty()) throw std::invalid_argument("empty stenoses file");
+    return data;
+}
 HeartModel read_heart(const char* file) {
     Csv csv(file);
     if (csv.header!=Row{"parameter","value"}) throw std::invalid_argument("invalid heart header");
@@ -47,10 +58,12 @@ int main(int argc,char** argv) try {
     if (argc<5) {std::cerr<<usage;return 2;}
     unsigned beats=20,steps=8570,stride=1;
     std::string mode;
+    const char* lesions=nullptr;
     for (int i=5;i<argc;i+=2) {
         const std::string key=argv[i];
         if (i+1==argc) throw std::invalid_argument("missing option value");
         if (key=="--resistance") mode=argv[i+1];
+        else if (key=="--stenoses" && !lesions) lesions=argv[i+1];
         else if (key=="--beats") beats=number<unsigned>(argv[i+1]);
         else if (key=="--steps") steps=number<unsigned>(argv[i+1]);
         else if (key=="--stride") stride=number<unsigned>(argv[i+1]);
@@ -62,10 +75,18 @@ int main(int argc,char** argv) try {
     const auto m=read_heart(argv[3]);
     auto tree=geometry(argv[1]);
     auto loads=terminals(argv[2],tree,mode,m.rho);
-    CardiacLoop loop(tree,loads,m,steps);
+    std::vector<Stenosis> stenoses;
+    if (lesions) stenoses=read_stenoses(lesions);
+    CardiacLoop loop(tree,loads,m,steps,stenoses);
     fs::path dir=argv[4];
     if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
     topology(dir,tree);
+    std::ofstream local;
+    if (lesions) {
+        fs::copy_file(lesions,dir/"stenosis_parameters.csv");
+        local=output(dir/"stenoses.csv");
+        local<<"t,id,upstream_pa,downstream_pa,q_m3_s,drop_pa,power_w,slope_pa_s_m3,isolated_r,isolated_t\n";
+    }
     fs::copy_file(argv[3],dir/"parameters.csv");
     auto rcr=output(dir/"rcr.csv");
     rcr<<"id,rp,rd,c\n";
@@ -109,6 +130,15 @@ int main(int argc,char** argv) try {
             heart<<h.phase_s<<','<<h.ea<<','<<h.ev<<','<<h.va<<','<<h.vv<<','<<h.pa<<','<<h.pv
                  <<','<<h.pven<<','<<h.pao<<','<<h.qreturn<<','<<h.qavv<<','<<h.qao
                  <<','<<h.xi_avv<<','<<h.xi_ao<<','<<h.iterations<<'\n';
+            if (lesions) {
+                const auto states=loop.stenosis_samples();
+                for (std::size_t k=0;k<states.size();++k) {
+                    const auto& x=states[k];
+                    local<<h.phase_s<<','<<stenoses[k].id<<','<<x.upstream_pa<<','<<x.downstream_pa
+                         <<','<<x.q_m3_s<<','<<x.drop_pa<<','<<x.power_w<<','<<x.slope
+                         <<','<<x.reflection<<','<<1-x.reflection<<'\n';
+                }
+            }
             if (i%stride) continue;
             const auto s=loop.arterial_sample();
             signals<<h.phase_s;
@@ -123,6 +153,7 @@ int main(int argc,char** argv) try {
         if (beat) summary<<dq/ml;
         summary<<'\n';
     }
+    if (lesions) local.close();
     summary.close();
     heart.close();
     signals.close();
@@ -141,6 +172,13 @@ int main(int argc,char** argv) try {
             "beats.csv reports signed ventricular and aortic work. Forward and backward energy use absolute "
             "pressure waves and sum to aortic work. Individual terms depend on the pressure datum. "
             "Volume error compares delay-line, capacitor, heart and venous storage to initialization.\n";
+    if (lesions) report<<"\nstenoses.csv uses "<<1/dt<<" Hz, before decimation. "
+        "Signed quasi-steady series losses at proximal tube ends, using Jin & Alastruey (2021) "
+        "coefficients, no extra storage, inertia or delay. See stenosis_parameters.csv. "
+        "Area loss is a fraction. Zero area loss retains viscous friction for the specified length. "
+        "R and T are local differential pressure coefficients between equal impedances, excluding "
+        "branching and distal returns. With an inlet loss, root wave energies are equivalent "
+        "components upstream using the first tube impedance. tree.csv encodes geometry only.\n";
     report.close();
     std::cout<<"Solved "<<beats<<" beats with "<<tree.size()-1<<" arteries\n";
     return 0;
