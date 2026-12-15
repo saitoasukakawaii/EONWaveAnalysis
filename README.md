@@ -2,6 +2,14 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.7 整周期传播、启动与停流
+
+新增 `eon-periodic`，支持线性 1D 血管、0D RCR 末端和可选黏性阻力。频域求解周期压力、流量及输入阻抗。无黏性时可从静息状态逐拍推进，并从同一状态分出继续射血和暂停两拍两种情形，将末端流量传给已有储库压力分析。
+
+[55 段动脉复算与使用说明](docs/periodic.md) · [参数及数值对照](validation/periodic55.json) · [原始结果](https://github.com/saitoasukakawaii/EONWaveAnalysis/actions/workflows/periodic.yml)
+
+![胸主动脉压力和流量分离、启动、停流](validation/periodic55.svg)
+
 ## 0.6 多路径波追踪与 55 段动脉模型
 
 新增 `eon-track` 和 C++ API，支持树状与环路网络、重复反射、指定节点途经分析和前向压力驱动的波形重建。已用 Alastruey 等（2009）的两个小网络及 55 段动脉模型开展验证。

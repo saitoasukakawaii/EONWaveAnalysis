@@ -75,4 +75,4 @@ cmake --build build-native --target eon-wave-arteries -j2
 OMP_NUM_THREADS=1 python3 native/compare.py build-native/eon-wave-arteries build/eon-track results
 ```
 
-该对照仅评估小扰动下的导管波传播。论文生理入口流量、黏性及末端 Windkessel 联合作用下的整周期压力和流量尚未验证。
+该对照仅评估小扰动下的导管波传播。含 RCR 末端、重建入口和可选黏性阻力的整周期结果见[周期求解与停流验证](periodic.md)。

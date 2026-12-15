@@ -75,11 +75,23 @@ for name, mode, mu in [("baseline", "total", 0), ("alternative", "distal", 0), (
           "outside approximate published pressure or relaxation interval")
     check(16500<max(p)<18000 and 265<max(q)*1e6<295 and -50<min(q)*1e6<-20, "Fig. 3 landmarks")
     driven = rows(case/"driven.csv")
-    for var, ref in [("p",p),("q",q)]:
-        series = values(driven, "m27_mid_"+var)
-        error = norm([x-y for x,y in zip(series,ref)])/norm(ref)
-        result[var+"_relative_l2"] = error
-        check(error<.002, "time versus frequency response")
+    stations = ["root"]+["m"+i for i in vessels]
+    check(len(full)==len(control)==len(driven)==1000, "cycle sample count")
+    for var in ("p", "q"):
+        errors = {}
+        for station in stations:
+            key = station+"_mid_"+var
+            ref, series = values(full, key), values(driven, key)
+            errors[station] = norm([x-y for x,y in zip(series,ref)])/norm(ref)
+        worst = max(errors,key=errors.get)
+        result[var+"_relative_l2"] = errors["m27"]
+        result[var+"_worst_site"] = worst
+        result[var+"_max_relative_l2"] = errors[worst]
+        check(errors["m27"]<.002 and errors[worst]<.005, "time versus frequency response")
+    beat_means = [float(r["mean_pa"]) for r in rows(case/"startup.csv") if r["id"]=="27"]
+    check(len(beat_means)==10 and all(x<y for x,y in zip(beat_means,beat_means[1:])),
+          "startup trend at segment 27")
+    result["startup_27_mean_pa"] = beat_means
     subprocess.run([wave, case/"tree.csv", case/"full.csv", dest/"paired", "--rho", "1050",
                     "--matched", case/"matched.csv", "0", "--history", params["tau_s"], "0"], check=True)
     subprocess.run([wave, case/"tree.csv", case/"driven.csv", dest/"distributed", "--rho", "1050",
