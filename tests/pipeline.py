@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
     close(nodes[0]["reflection_magnitude"], .25)
     close(nodes[1]["T_pressure"], 1)
     close(nodes[2]["R_pressure"], .5)
+    close(nodes[2]["parent_power_fraction"], .5)
     spectrum = rows(out / "spectrum.csv")
     assert len(spectrum) == 44 and spectrum[3]["zin_abs"] == ""
     for k in (1, 2, 5, 9):
@@ -81,6 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
     prop = rows(other / "propagation.csv")
     assert prop[0]["up"] == "root" and prop[0]["down"] == "left"
     close(prop[0]["delay_s"], .1)
+    close(prop[0]["adjusted_attenuation_np_m"], 0)
     assert not prop[0]["timing_phase_bound_rad"]
     assert not rows(other / "waves.csv")[0]["reservoir_pa"]
     data.write_text("t,root_mid_p,root_mid_q\n0,1,0\n.1,2,1\n.21,3,1\n")

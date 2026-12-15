@@ -32,7 +32,8 @@ std::vector<Junction> scatter(std::span<const Station> tree, double rho) {
             j.one_way_s = p.one_way_s+s.length_m/s.vessel.speed_m_s;
             // At the return crossing the incident branch is i, not a.
             double returning = 2*y[i]/(y[a]+children[a]);
-            j.path_gain = p.path_gain * *p.transmission * returning;
+            j.incoming_power_fraction = *p.transmission * returning;
+            j.path_gain = p.path_gain * *j.incoming_power_fraction;
         }
         if (s.load) {
             if (children[i] || !std::isfinite(*s.load) || *s.load<0)

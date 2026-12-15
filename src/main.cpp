@@ -167,13 +167,13 @@ void export_tables(const fs::path& dir, const std::vector<Station>& tree,
          freq=output(dir/"spectrum.csv"), path=output(dir/"propagation.csv"),
          echoes=output(dir/"sources.csv");
     nodes<<"id,parent,length_m,distance_m,one_way_s,area_m2,c_m_s,c_source,load_pa_s_m3,"
-           "zc_pa_s_m3,R_pressure,T_pressure,reflection_magnitude,reflected_power_ratio,measured\n";
+           "zc_pa_s_m3,R_pressure,T_pressure,reflection_magnitude,reflected_power_ratio,measured,parent_power_fraction\n";
     wave<<"id,t_s,p_pa,q_m3_s,pf_pa,pb_pa,qf_m3_s,qb_m3_s,dpf_pa,dpb_pa,"
           "wi_W_m2_s2,wif_W_m2_s2,wib_W_m2_s2,wp_W,wpf_W,wpb_W,pq_W,reservoir_pa,excess_pa\n";
     freq<<"id,hz,zin_re,zin_im,zin_abs,zin_rad,gamma_re,gamma_im,gamma_abs,gamma_rad,"
           "timing_phase_bound_rad,p_re,p_im,q_re,q_im\n";
     path<<"up,down,hz,T_re,T_im,T_abs,T_rad,attenuation_np_m,delay_s,phase_speed_m_s,"
-          "phase_residual_rad,timing_phase_bound_rad\n";
+          "phase_residual_rad,timing_phase_bound_rad,junction_gain,adjusted_attenuation_np_m\n";
     echoes<<"id,round_trip_s,predicted_gain,fitted_gain,signed_match,overlaps,outside_record\n";
     for (std::size_t i=0; i<tree.size(); ++i) {
         auto& s=tree[i];
@@ -183,8 +183,8 @@ void export_tables(const fs::path& dir, const std::vector<Station>& tree,
              <<j.one_way_s<<','<<s.vessel.area_m2<<','<<s.vessel.speed_m_s<<','
              <<s.vessel.speed_source<<','<<s.load<<','<<s.vessel.impedance(o.cfg.rho)<<','
              <<j.reflection<<','<<j.transmission<<',';
-        if (a) nodes<<a->reflection_magnitude<<','<<a->reflected_power_ratio<<",1\n";
-        else { nodes<<",,0\n"; continue; }
+        if (a) nodes<<a->reflection_magnitude<<','<<a->reflected_power_ratio<<",1,"<<j.incoming_power_fraction<<'\n';
+        else { nodes<<",,0,"<<j.incoming_power_fraction<<'\n'; continue; }
         for (std::size_t k=0; k<time.size(); ++k) {
             auto& v=a->samples[k];
             wave<<s.id<<','<<time[k]<<','<<v.p<<','<<v.q<<','<<v.pf<<','<<v.pb<<','
@@ -202,7 +202,11 @@ void export_tables(const fs::path& dir, const std::vector<Station>& tree,
         }
         if (!i) continue;
         auto u=*s.parent;
-        while (u && !results[u]) u=*tree[u].parent;
+        double junction_gain=*net[u].transmission;
+        while (u && !results[u]) {
+            u=*tree[u].parent;
+            junction_gain *= *net[u].transmission;
+        }
         auto bins=transfer(*results[u],*a,j.distance_m-net[u].distance_m,
                            j.one_way_s-net[u].one_way_s,o.cfg.relative_floor);
         for (std::size_t k=0; k<bins.size(); ++k) {
@@ -210,7 +214,11 @@ void export_tables(const fs::path& dir, const std::vector<Station>& tree,
             path<<tree[u].id<<','<<s.id<<','<<b.hz<<',';
             components(path,b.gain);
             path<<','<<b.attenuation_np_m<<','<<b.delay_s<<','<<b.phase_speed_m_s<<','
-                <<b.phase_residual_rad<<','<<a->bins[k+1].timing_phase_bound_rad<<'\n';
+                <<b.phase_residual_rad<<','<<a->bins[k+1].timing_phase_bound_rad<<','
+                <<junction_gain<<',';
+            if (b.gain && junction_gain>0)
+                path<<-std::log(std::abs(*b.gain)/junction_gain)/(j.distance_m-net[u].distance_m);
+            path<<'\n';
         }
     }
     for (auto& e: locate(*results[0],net))
@@ -281,7 +289,9 @@ void spacetime(const fs::path& dir, const std::vector<Station>& tree,
     out.close();
 }
 
-void report(const fs::path& dir, const Options& o, const Series& time, const Analysis& a) {
+void report(const fs::path& dir, const Options& o, const Series& time,
+            const std::vector<Station>& tree, const Results& results) {
+    const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
     out<<"# EONWaveAnalysis 0.1\n\n"
@@ -290,7 +300,21 @@ void report(const fs::path& dir, const Options& o, const Series& time, const Ana
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";
     out<<"Density = "<<o.cfg.rho<<" kg/m³. See stations.csv for each supplied speed, "
           "its source, reference area, characteristic impedance and topology.\n\n"
-          "## Assumptions and timing\n\n"
+          "![Forward and backward pressure changes](spacetime.svg)\n\n"
+          "## Stations\n\n"
+          "| Station | c (m/s) | Speed source | Zc (Pa s/m³) | Reflection magnitude |\n"
+          "|---|---:|---|---:|---:|\n";
+    for (std::size_t i=0; i<tree.size(); ++i) {
+        const auto& s=tree[i];
+        auto source=s.vessel.speed_source;
+        std::replace(source.begin(),source.end(),'|','/');
+        std::replace(source.begin(),source.end(),'<','(');
+        out<<"| "<<s.id<<" | "<<s.vessel.speed_m_s<<" | "<<source<<" | "
+           <<s.vessel.impedance(o.cfg.rho)<<" | ";
+        if (results[i]) out<<results[i]->reflection_magnitude;
+        out<<" |\n";
+    }
+    out<<"\n## Assumptions and timing\n\n"
           "Local linear waves, real constant Zc, fixed reference area, dU = dQ/A, "
           "positive flow downstream. Directional traces are changes from sample zero. "
           "Interval increments and derivative products are recorded at the right endpoint "
@@ -311,7 +335,7 @@ void report(const fs::path& dir, const Options& o, const Series& time, const Ana
           "Blank fields indicate unavailable or unresolved quantities. "
           "Phase residual is wrapped measured forward phase minus predicted phase, in radians. "
           "Delay uses the nearest cycle to the supplied travel time. A wrong prior by half "
-          "a period can select the wrong branch. Attenuation includes junction gains.\n\n"
+          "a period can select the wrong branch. Raw attenuation includes junction gains. The adjusted column removes ideal first-pass junction gains.\n\n"
           "## Interpretation\n\n"
           "Space-time rows follow input order with distance labels. Both panels share a "
           "scale and use at most 960 time averages. Parent links are in stations.csv. "
@@ -340,7 +364,7 @@ int main(int argc, char** argv) {
         if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
         export_tables(dir,tree,net,results,time,opts);
         spacetime(dir,tree,net,results,time);
-        report(dir,opts,time,*results.front());
+        report(dir,opts,time,tree,results);
         std::cout<<"Analyzed "<<time.size()<<" samples at "<<1/results.front()->dt
                  <<" Hz. Results in "<<dir<<'\n';
     } catch (const std::exception& e) {

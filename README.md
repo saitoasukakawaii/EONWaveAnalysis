@@ -1,0 +1,73 @@
+# EONWaveAnalysis
+
+用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
+
+## 运行四测点分叉示例
+
+需要 CMake 3.16+、支持浮点 `from_chars` 的 C++20 工具链。生成示例和运行端到端测试需要 Python 3。以下为 Linux 单配置构建命令。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+python3 examples/generate.py > build/signals.csv
+./build/eon-wave examples/tree.csv build/signals.csv results \
+    --cycle 1 --bins 32 --timing-bound 0.0005 --rc 1e8 1.5e-8 1000 9500
+```
+
+打开 `results/report.md` 查看测点、波速来源、滤波与相位约定及前后向波时空图。输出目录必须是新路径。示例参数仅为合成测试所用。
+
+| 结果文件 | 包含内容 |
+|---|---|
+| `waves.csv` | 压力与流量分离、增量、净波强和方向波强、增量波功率、水力功率、根部储库压和超额压 |
+| `stations.csv` | 波速与来源、特征阻抗、反射幅度比、反向与正向增量波功率累计比、理论反射与透射、各子支分得的入射功率比例 |
+| `spectrum.csv` | 压力流量复谱、频域输入阻抗和反射系数的实部、虚部、幅值、相位与相对时序误差界 |
+| `propagation.csv` | 最近已测上游至本点的复透射率、原始和分叉修正衰减、相位时延、相速度频散、相位残差 |
+| `spacetime.svg` | 多位置前后向压力变化，共用色标。各行按拓扑表顺序排列，标记距根部的路径长度，分支间不插值 |
+| `sources.csv` | 单次反射候选、理论往返时间、预测及拟合增益、带符号匹配度、时延重叠及超窗标记 |
+
+空字段表示未启用、未提供、分母过弱或无法解析。分离压力以首样本为基准。色图最多显示 960 列，各列使用对应时间段平均值，数值表保留原采样率。
+
+## 接入求解器
+
+[拓扑表](examples/tree.csv) 使用以下固定表头，父节点在前。根节点代表观测入口，父字段空、长度为零，面积和波速对应入射管。其余节点位于所属入边的末端，长度是到父节点的路径长度，面积和波速代表该段。可插入无测量的分叉节点来表达真实分支位置。
+
+```csv
+id,parent,length_m,area_m2,c_m_s,c_source,load_pa_s_m3
+aorta,,0,0.0004,5,model,
+distal,aorta,0.2,0.0004,5,model,26500000
+```
+
+仅叶节点可填末端实电阻（Pa·s/m³）。留空表示未知。只做局部分析可仅提供根节点。标识符使用英文字母、数字、下划线和连字符。输入为无引号、逗号分隔的 UTF-8 纯文本，数值不带单位，来源字段不得含逗号。
+
+信号表以 `t`（秒）及每个测点的 `<id>_mid_p`（Pa）、`<id>_mid_q`（m³/s）为列。根部必须提供，其他节点可成对省略。兼容 EONCardio1D 的 [boileau-loaded-network 采样列](https://github.com/saitoasukakawaii/EONCardio1D/blob/main/tests/boileau_loaded_network.cpp)。额外列会被忽略，包括瞬时面积。使用管段中点数据时，按实际中点距离设置拓扑，避免把中点当成分叉口。所有测点共享时间轴，至少三行，步长相对偏差不得超过 1e-6。外部重采样应事先记录滤波及相位影响。
+
+| 选项 | 作用 |
+|---|---|
+| `--cycle N` | 从有 `cycle` 列的文件选取一个周期。默认使用全部行 |
+| `--rho RHO` | 密度，默认 1060 kg/m³ |
+| `--bins K` | 最多计算 K 个正频率，默认 32，另含直流，低于奈奎斯特频率 |
+| `--floor REL` | 谱分母相对阈值，默认 1e-8 |
+| `--smooth` | 同时对 P、Q 作周期对称三点滤波。仅适用于周期首尾可拼接的数据，默认关闭 |
+| `--timing-bound S` | 以秒给出任意一对通道的相对时序误差上界，未知时省略 |
+| `--rc R C Pinf P0` | 启用根部流量驱动的二元储库，依次为阻力、顺应性、渐近压及初始储库压，单位为 Pa·s/m³、m³/Pa、Pa、Pa |
+
+## 链接 C++ 库
+
+通过 `add_subdirectory` 引入项目，或执行 `cmake --install build --prefix /path/to/prefix`，将前缀加入下游项目的 `CMAKE_PREFIX_PATH` 再调用下列命令。
+
+```cmake
+find_package(EONWaveAnalysis CONFIG REQUIRED)
+target_link_libraries(my_solver PRIVATE EON::WaveAnalysis)
+```
+
+```cpp
+#include <eonwave/wave.hpp>
+using namespace eon::wave;
+Analysis postprocess(const Series& t, const Series& p, const Series& q) {
+    Vessel vessel{0.0004, 5.0, "model"};
+    return analyze(t, p, q, vessel);
+}
+```
+
+详细接口见 [wave.hpp](include/eonwave/wave.hpp)，公式、相位约定、验收值和限制见 [分析方法](docs/methods.md)。本项目目前使用解析信号和合成网络验证，未进行患者数据、临床或完整求解器联合验证。

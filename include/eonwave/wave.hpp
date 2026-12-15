@@ -79,6 +79,7 @@ struct Junction {
     double distance_m, one_way_s;
     Scalar reflection, transmission, echo_gain;
     double path_gain; // outward and return transmissions through ancestors
+    Scalar incoming_power_fraction; // at parent, relative to incident power there
 };
 
 std::vector<Junction> scatter(std::span<const Station> tree, double rho = 1060);

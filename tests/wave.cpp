@@ -118,6 +118,8 @@ void topology() {
     auto net=scatter(tree);
     near(net[0].reflection.value(),-1./3);
     near(net[0].transmission.value(),2./3);
+    near(std::pow(net[0].reflection.value(),2)+net[1].incoming_power_fraction.value()
+         +net[2].incoming_power_fraction.value(),1);
     near(net[1].echo_gain.value(),-4./9);
     near(net[2].echo_gain.value(),2./9);
     near(net[2].one_way_s,.05);
