@@ -729,7 +729,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.6\n\n"
+    out<<"# EONWaveAnalysis 0.7\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";

@@ -1,4 +1,4 @@
-#include <eonwave/periodic.hpp>
+#include <eonwave/transient.hpp>
 #include "csv.hpp"
 #include <iostream>
 #include <map>
@@ -9,7 +9,7 @@ using namespace eon::wave;
 using namespace eon::wave::csv;
 namespace {
 constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal\n"
-    "  [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N]\n";
+    "  [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
 
 std::vector<Station> geometry(const char* path) {
     Csv csv(path);
@@ -92,13 +92,78 @@ void signals(const fs::path& path,const PeriodicSolution& sol,const std::vector<
     }
     stream.close();
 }
+void replay(const fs::path& dir,CharacteristicTree state,unsigned beats,unsigned steps,
+            const std::vector<Station>& tree,const std::vector<RCR>& loads,
+            const Series& t,const Series& q) {
+    const auto n=t.size();
+    auto advance=[&](CharacteristicTree& network,std::size_t i,bool stop) {
+        // Emit at the sample time, then advance to just before the next one.
+        network.step(stop?0:q[i]);
+        auto s=network.sample();
+        for (unsigned j=1;j<steps;++j)
+            network.step(stop?0:std::lerp(q[i],q[(i+1)%n],double(j)/steps));
+        return s;
+    };
+    auto startup=output(dir/"startup.csv");
+    startup<<"beat,id,mean_pa,end_pa,mean_q_m3_s\n";
+    for (unsigned k=0;k<beats;++k) {
+        Series p(tree.size()),flow(tree.size());
+        for (std::size_t i=0;i<n;++i) {
+            auto s=advance(state,i,false);
+            for (std::size_t j=0;j<tree.size();++j) {
+                p[j]+=s.pressure[j]/n;
+                flow[j]+=s.flow[j]/n;
+                if (i+1==n) startup<<k+1<<','<<tree[j].id<<','<<p[j]<<','<<s.pressure[j]<<','<<flow[j]<<'\n';
+            }
+        }
+    }
+    startup.close();
+    auto stop=state;
+    auto driven=output(dir/"driven.csv"),rest=output(dir/"arrest.csv");
+    for (auto* file:{&driven,&rest}) {
+        *file<<"t";
+        for (std::size_t j=0;j<tree.size();++j) {
+            auto name=j?"m"+tree[j].id:"root";
+            *file<<','<<name<<"_mid_p,"<<name<<"_mid_q";
+        }
+        *file<<'\n';
+    }
+    auto record=[&](std::ostream& file,double time,const TransientSample& s) {
+        file<<time;
+        for (std::size_t j=0;j<tree.size();++j) file<<','<<s.pressure[j]<<','<<s.flow[j];
+        file<<'\n';
+    };
+    std::vector<Series> normal(n),stopped(2*n);
+    const double period=(t.back()-t.front())*n/(n-1);
+    for (std::size_t i=0;i<2*n;++i) {
+        if (i<n) {
+            auto x=advance(state,i,false);
+            record(driven,t[i],x);
+            normal[i]=std::move(x.terminal_flow);
+        }
+        auto y=advance(stop,i%n,true);
+        record(rest,t[i%n]+(i>=n?period:0),y);
+        stopped[i]=std::move(y.terminal_flow);
+    }
+    driven.close();
+    rest.close();
+    auto table=output(dir/"terminal.csv");
+    table<<"t,id,rp,rd,c,q,zero_q,zero_next_q\n";
+    for (auto& a:loads) {
+        auto j=std::find_if(tree.begin(),tree.end(),[&](const auto& v){return v.id==a.id;})-tree.begin();
+        for (std::size_t i=0;i<n;++i)
+            table<<t[i]<<",d"<<a.id<<','<<a.proximal<<','<<a.distal<<','<<a.compliance
+                 <<','<<normal[i][j]<<','<<stopped[i][j]<<','<<stopped[i+n][j]<<'\n';
+    }
+    table.close();
+}
 } // namespace
 
 int main(int argc,char** argv) try {
     if (argc==2 && std::string_view(argv[1])=="--help") {std::cout<<usage;return 0;}
     if (argc<5) {std::cerr<<usage;return 2;}
     LinearModel model;
-    unsigned bins=64;
+    unsigned bins=64,beats=0,steps=16;
     std::string mode;
     for (int i=5;i<argc;i+=2) {
         std::string arg=argv[i];
@@ -107,6 +172,8 @@ int main(int argc,char** argv) try {
         else if (arg=="--mu") model.viscosity=number(argv[i+1]);
         else if (arg=="--profile") model.profile=number(argv[i+1]);
         else if (arg=="--pout") model.outflow_pa=number(argv[i+1]);
+        else if (arg=="--cycles") beats=number<unsigned>(argv[i+1]);
+        else if (arg=="--substeps") steps=number<unsigned>(argv[i+1]);
         else if (arg=="--bins") bins=number<unsigned>(argv[i+1]);
         else if (arg=="--resistance") mode=argv[i+1];
         else throw std::invalid_argument("unknown option "+arg);
@@ -129,6 +196,8 @@ int main(int argc,char** argv) try {
     const double dt=(times.back()-times.front())/(times.size()-1);
     for (std::size_t i=1;i<times.size();++i)
         if (std::abs(times[i]-times[i-1]-dt)>1.e-6*dt) throw std::invalid_argument("nonuniform cycle");
+    if (!steps || (beats && (model.viscosity!=0 || q.front()!=0)))
+        throw std::invalid_argument("transient replay needs positive substeps, zero viscosity and zero initial flow");
     const auto full=solve_periodic(tree,loads,q,dt,bins,model);
     auto control=tree;
     double y=0,cc=0,cp=0;
@@ -142,7 +211,10 @@ int main(int argc,char** argv) try {
         }
     }
     const auto matched=solve_periodic(control,{},q,dt,bins,model);
+    std::optional<CharacteristicTree> transient;
+    if (beats) transient.emplace(tree,loads,dt/steps,model.rho,model.outflow_pa);
     if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
+    if (transient) replay(dir,std::move(*transient),beats,steps,tree,loads,times,q);
     topology(dir,tree);
     signals(dir/"full.csv",full,tree,times);
     signals(dir/"matched.csv",matched,tree,times);
@@ -156,15 +228,35 @@ int main(int argc,char** argv) try {
     }
     spectrum.close();
     auto params=output(dir/"parameters.csv");
-    params<<"rho,mu,profile,pout_pa,mode,fs_hz,bins,mean_q_m3_s,mean_root_pa,rt,cc,cp,ct,tau_s\n"
+    params<<"rho,mu,profile,pout_pa,mode,fs_hz,bins,mean_q_m3_s,mean_root_pa,rt,cc,cp,ct,tau_s,cycles,substeps\n"
           <<model.rho<<','<<model.viscosity<<','<<model.profile<<','<<model.outflow_pa<<','<<mode
           <<','<<1/dt<<','<<bins<<','<<full.bins[0].fields[0].q.real()<<','<<full.bins[0].fields[0].p.real()
-          <<','<<1/y<<','<<cc<<','<<cp<<','<<cc+cp<<','<<(cc+cp)/y<<'\n';
+          <<','<<1/y<<','<<cc<<','<<cp<<','<<cc+cp<<','<<(cc+cp)/y<<','<<beats<<','<<steps<<'\n';
     params.close();
     auto rcr=output(dir/"rcr.csv");
     rcr<<"id,rp,rd,c\n";
     for (auto& a:loads) rcr<<"d"<<a.id<<','<<a.proximal<<','<<a.distal<<','<<a.compliance<<'\n';
     rcr.close();
+    auto report=output(dir/"report.md");
+    report<<"# Periodic linear arterial network\n\n"
+          <<"Prescribed inlet flow, real Zc at every RCR proximal port. Terminal R means "
+          <<mode<<" resistance. See rcr.csv for the derived parameters and tree.csv for "
+            "the reference areas and speed sources. Uniform elastic vessels, continuous "
+            "junction pressure and conserved flow. No local junction losses.\n\n"
+          <<"Density "<<model.rho<<" kg/m^3, dynamic viscosity "<<model.viscosity
+          <<" Pa s, profile exponent "<<model.profile<<", downstream pressure "
+          <<model.outflow_pa<<" Pa. The control replaces each terminal by a pure Zc "
+            "resistor. With viscosity this does not absorb every frequency exactly. "
+            "RT, CT and tau in parameters.csv use the inviscid reduction.\n\n"
+          <<"Half-open period "<<times.size()*dt<<" s, "<<1/dt<<" Hz. Rectangular DFT "
+            "retains DC and "<<bins<<" positive harmonics. No added phase on retained "
+            "harmonics. Truncation can cause ringing. No acquisition timing bound supplied.\n";
+    if (beats) report<<"\nStarted at rest for "<<beats<<" beats. Then repeated one driven beat "
+                      "or paused two ejections from the same state. Time step "<<dt/steps
+                    <<" s. Time-domain input uses the original samples, with linear interpolation. "
+                      "Fractional delays introduce numerical attenuation and phase errors. "
+                      "Convergence must be assessed from startup.csv.\n";
+    report.close();
     std::cout<<"Solved "<<tree.size()-1<<" segments, "<<loads.size()<<" outlets, "<<bins<<" harmonics\n";
     return 0;
 } catch (const std::exception& e) {

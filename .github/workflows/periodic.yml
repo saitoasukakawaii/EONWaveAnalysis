@@ -1,0 +1,21 @@
+name: Periodic 55
+on:
+  workflow_dispatch:
+  push:
+    paths: ['examples/alastruey2009/**', 'src/cycle.cpp', 'src/periodic.cpp', 'src/transient.cpp', 'include/eonwave/periodic.hpp', 'include/eonwave/transient.hpp', 'tools/validate_55.py', '.github/workflows/periodic.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+      - run: cmake --build build --target eon-periodic eon-wave -j2
+      - run: python3 tools/validate_55.py build/eon-periodic build/eon-wave results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: periodic-55
+          path: results
+          retention-days: 14

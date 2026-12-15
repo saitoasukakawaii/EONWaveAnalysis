@@ -1,0 +1,96 @@
+"""Check periodic pressure/flow phasors with a direct single-tube ABCD solution."""
+import cmath
+import csv
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+solver, analysis = map(Path, sys.argv[1:3])
+n, rho, speed, area, length = 128, 1050., 6., 2.e-4, .3
+z = rho*speed/area
+rd, compliance = 2*z, 1.e-9
+omega = 2*math.pi
+inertance, capacitance = rho/area, area/(rho*speed**2)
+q0, q1 = 5e-5, -2.5e-5
+
+
+def rows(path):
+    with path.open() as f:
+        return list(csv.DictReader(f))
+
+
+def close(a, b):
+    assert abs(a-b) < 1e-16+1e-10*abs(b), (a, b)
+
+
+def pair(row, key):
+    return complex(float(row[key+"_re"]), float(row[key+"_im"]))
+
+
+def run(name, *options, error=None):
+    dest = d/name
+    result = subprocess.run([solver, graph, loads, inflow, dest, "--rho", "1050",
+                             "--pout", "1200", *options], text=True, capture_output=True)
+    if error:
+        assert result.returncode and error in result.stderr and not dest.exists(), result
+    else:
+        assert not result.returncode, result.stderr
+    return dest
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    d = Path(tmp)
+    graph, loads, inflow = d/"geometry", d/"rcr", d/"inlet"
+    graph.write_text("id,from,to,length_m,area_m2,c_m_s,c_source,r_from,r_to\n"
+                     "1,a,b,.3,.0002,6,reference,0,0\n")
+    loads.write_text(f"id,r_pa_s_m3,c_m3_pa\n1,{rd},{compliance}\n")
+    inflow.write_text("t,q_m3_s\n"+"".join(
+        f"{i/n},{q0*(1-math.cos(omega*i/n))}\n" for i in range(n)))
+    args = ["--resistance", "distal", "--bins", "1"]
+    for mu in (0, .004):
+        case = run(f"loss{mu}", *args, "--mu", str(mu))
+        resistance = 22*math.pi*mu/area**2
+        target = z+rd/(1+1j*omega*compliance*rd)
+        k = cmath.sqrt((resistance+1j*omega*inertance)*1j*omega*capacitance)
+        zw = (resistance+1j*omega*inertance)/k
+
+        def state(x):
+            ch, sh = cmath.cosh(k*x), cmath.sinh(k*x)
+            return ch*target+sh*zw, sh*target/zw+ch
+
+        p0, current = state(length)
+        outflow = q1/current
+        dc, mid, ac, tube = rows(case/"harmonics.csv")
+        close(pair(dc, "p_mid"), 1200+q0*(z+rd+resistance*length))
+        close(pair(mid, "q_mid"), q0)
+        close(pair(mid, "p_mid"), 1200+q0*(z+rd+resistance*length/2))
+        close(pair(ac, "zin"), p0/current)
+        close(pair(ac, "p_mid"), outflow*p0)
+        close(pair(tube, "p_end"), outflow*target)
+        close(pair(tube, "q_end"), outflow)
+        close(pair(tube, "p_mid"), outflow*state(length/2)[0])
+        close(pair(tube, "q_mid"), outflow*state(length/2)[1])
+        if mu == 0:
+            for i, r in enumerate(rows(case/"matched.csv")):
+                delayed = q0*(1-math.cos(omega*(i/n-length/2/speed)))
+                close(float(r["m1_mid_p"]), 1200+z*delayed)
+                close(float(r["m1_mid_q"]), delayed)
+    dest = run("transient", *args, "--cycles", "5", "--substeps", "5")
+    assert len(rows(dest/"arrest.csv")) == 2*n
+    for r in rows(dest/"arrest.csv"):
+        assert float(r["root_mid_q"]) == 0
+    for r, s in zip(rows(dest/"driven.csv"), rows(dest/"full.csv")):
+        assert abs(float(r["m1_mid_p"])-float(s["m1_mid_p"])) < 2.
+    ct = rows(dest/"parameters.csv")[0]["ct"]
+    subprocess.run([analysis, dest/"tree.csv", dest/"driven.csv", dest/"combined",
+                    "--rho", "1050", "--distributed", dest/"terminal.csv", ct, "1200"], check=True)
+    assert len(rows(dest/"combined"/"history.csv")) == 2*n
+    run("sampling", *args, "--cycles", "1", "--substeps", "0", error="substeps")
+    run("viscous", *args, "--mu", ".004", "--cycles", "1", error="zero viscosity")
+    run("nyquist", *args, "--bins", "64", error="harmonics")
+    run("mode", error="resistance")
+    run("backwards", *args, "--mu", "-.004", error="invalid periodic")
+    loads.write_text("id,r_pa_s_m3,c_m3_pa\n1,1e6,1e-9\n")
+    run("negative", "--bins", "1", "--resistance", "total", error="RCR")
