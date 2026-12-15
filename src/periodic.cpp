@@ -1,0 +1,110 @@
+#include <eonwave/periodic.hpp>
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace eon::wave {
+namespace {
+constexpr double pi=std::numbers::pi;
+Complex finite(Complex v) {
+    if (!std::isfinite(std::abs(v))) throw std::overflow_error("invalid periodic solution");
+    return v;
+}
+// Map distal impedance to the proximal end and record the voltage divider.
+// Use a decaying exponential instead of cosh for highly attenuating segments.
+struct Half {
+    Complex zin, gain;
+};
+Half upstream(double w,double length,double r,double l,double c,Complex load) {
+    if (w==0) {
+        const Complex z=finite(load+length*r);
+        return {z,finite(load/z)};
+    }
+    const Complex jw{0,w};
+    const Complex k=std::sqrt((r+jw*l)*jw*c);
+    const Complex z=k/(jw*c),phase=std::exp(-length*k);
+    const Complex g=(load-z)/(load+z),h=g*phase*phase;
+    return {finite(z*(1.+h)/(1.-h)),finite(phase*(1.+g)/(1.+h))};
+}
+} // namespace
+
+PeriodicSolution solve_periodic(std::span<const Station> tree,std::span<const RCR> loads,
+                                std::span<const double> inflow,double dt,unsigned harmonics,
+                                const LinearModel& model) {
+    const auto n=tree.size(),count=inflow.size();
+    if (n<2 || count<3 || harmonics>(count-1)/2 || !(dt>0) || !std::isfinite(count*dt)
+        || !(model.viscosity>=0 && model.profile>=0) || !std::isfinite(model.viscosity+model.profile)
+        || !std::isfinite(model.outflow_pa))
+        throw std::invalid_argument("invalid periodic model, harmonics or sample grid");
+    scatter(tree,model.rho);
+    std::unordered_map<std::string,std::size_t> ids;
+    std::vector<const RCR*> terminals(n,nullptr);
+    std::vector<bool> branch(n,false);
+    for (std::size_t i=0;i<n;++i) {
+        ids.emplace(tree[i].id,i);
+        if (i) branch[*tree[i].parent]=true;
+    }
+    for (const auto& load:loads) {
+        if (!ids.contains(load.id)) throw std::invalid_argument("unknown RCR terminal");
+        auto i=ids.at(load.id);
+        if (terminals[i] || branch[i] || tree[i].load)
+            throw std::invalid_argument("duplicate or misplaced RCR");
+        terminals[i]=&load;
+    }
+    for (std::size_t i=1;i<n;++i)
+        if (!branch[i] && !terminals[i] && !(tree[i].load.value_or(0)>0))
+            throw std::invalid_argument("missing terminal resistance");
+    PeriodicSolution out{dt,count,{}};
+    for (std::size_t h=0;h<=harmonics;++h) {
+        const double hz=h/(count*dt),w=2*pi*hz;
+        Complex q0{};
+        for (std::size_t j=0;j<count;++j)
+            q0+=inflow[j]*std::polar(1./count,-2*pi*h*j/count);
+        finite(q0);
+        std::vector<Complex> y(n),dist(n);
+        std::vector<Half> a(n),b(n);
+        for (std::size_t i=n;i-- > 1;) {
+            const auto& s=tree[i];
+            const auto& v=s.vessel;
+            const double l=model.rho/v.area_m2,c=1/(l*v.speed_m_s*v.speed_m_s);
+            const double r=2*pi*(model.profile+2)*model.viscosity/(v.area_m2*v.area_m2);
+            dist[i]=branch[i]?finite(1./y[i]):terminals[i]?terminals[i]->impedance(hz):Complex{*s.load};
+            b[i]=upstream(w,s.length_m/2,r,l,c,dist[i]);
+            a[i]=upstream(w,s.length_m/2,r,l,c,b[i].zin);
+            y[*s.parent]+=finite(1./a[i].zin);
+        }
+        const auto z=finite(1./y.front());
+        PeriodicBin bin{hz,z,std::vector<HarmonicField>(n)};
+        auto& f=bin.fields;
+        f.front()={finite(z*q0),q0,z*q0,q0};
+        for (std::size_t i=1;i<n;++i) {
+            auto& x=f[i];
+            x.mid_p=finite(f[*tree[i].parent].p*a[i].gain);
+            x.mid_q=finite(x.mid_p/b[i].zin);
+            x.p=finite(x.mid_p*b[i].gain);
+            x.q=finite(x.p/dist[i]);
+        }
+        if (!h) for (auto& x:f) {
+            x.p=finite(x.p+model.outflow_pa);
+            x.mid_p=finite(x.mid_p+model.outflow_pa);
+        }
+        out.bins.push_back(std::move(bin));
+    }
+    return out;
+}
+
+std::pair<Series,Series> PeriodicSolution::signals(std::size_t station,bool midpoint) const {
+    Series p(samples),q(samples);
+    for (std::size_t h=0;h<bins.size();++h) {
+        const auto& x=bins[h].fields.at(station);
+        for (std::size_t j=0;j<samples;++j) {
+            const auto factor=std::polar(h?2.:1.,2*pi*h*j/samples);
+            p[j]+=std::real((midpoint?x.mid_p:x.p)*factor);
+            q[j]+=std::real((midpoint?x.mid_q:x.q)*factor);
+        }
+    }
+    for (std::size_t j=0;j<samples;++j) finite({p[j],q[j]});
+    return {std::move(p),std::move(q)};
+}
+} // namespace eon::wave
