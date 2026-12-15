@@ -1,4 +1,4 @@
-#include <eonwave/wave.hpp>
+#include <eonwave/pulse.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -15,11 +15,23 @@ using namespace eon::wave;
 namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
-    "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n";
+    "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
+    "  [--beat [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
 using Row = std::vector<std::string>;
 using Indices = std::map<std::string,std::size_t>;
 using Results = std::vector<std::optional<Analysis>>;
+struct Pair {
+    std::string up, down;
+    double length;
+};
+struct BeatData {
+    std::optional<Beat> beat;
+    std::string velocity_source;
+};
+using Beats = std::vector<BeatData>;
 struct Options {
+    bool beat=false;
+    std::vector<Pair> pairs;
     Settings cfg;
     std::optional<Reservoir> rc;
     std::optional<unsigned> cycle;
@@ -48,10 +60,13 @@ Options parse(int argc, char** argv) {
         else if (key=="--floor") o.cfg.relative_floor=number(next());
         else if (key=="--timing-bound") o.cfg.timing_bound_s=number(next());
         else if (key=="--smooth") o.cfg.smooth=true;
+        else if (key=="--beat") o.beat=true;
+        else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
         else if (key=="--rc")
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
+    if (!o.beat && !o.pairs.empty()) throw std::invalid_argument("--pair requires --beat");
     return o;
 }
 
@@ -112,33 +127,69 @@ std::vector<Station> topology(const char* path) {
     return tree;
 }
 
-Results calculate(const char* path, const std::vector<Station>& tree, const Options& o, Series& time) {
+Results calculate(const char* path, const std::vector<Station>& tree, const Options& o, Series& time, Beats& beats) {
     Csv file(path);
     Indices cols;
     for (std::size_t i=0; i<file.header.size(); ++i) cols.emplace(file.header[i],i);
     if (!cols.contains("t") || (o.cycle && !cols.contains("cycle")))
         throw std::invalid_argument("missing t or selected cycle column");
-    struct Input { std::size_t index, p, q; Series pressure,flow; };
+    struct Input {
+        std::size_t index, p, q;
+        std::optional<std::size_t> area;
+        Series pressure, flow, velocity;
+    };
     std::vector<Input> inputs;
     for (std::size_t i=0; i<tree.size(); ++i) {
         auto p=tree[i].id+"_mid_p", q=tree[i].id+"_mid_q";
         if (cols.contains(p)!=cols.contains(q) || (!i && !cols.contains(p)))
             throw std::invalid_argument("need both "+p+" and "+q);
-        if (cols.contains(p)) inputs.push_back({i,cols.at(p),cols.at(q),{},{}});
+        if (cols.contains(p)) {
+            auto area=tree[i].id+"_mid_area";
+            Input input{i,cols.at(p),cols.at(q),{},{},{},{}};
+            if (o.beat && cols.contains(area)) input.area=cols.at(area);
+            inputs.push_back(input);
+        }
     }
     Row row;
+    std::optional<unsigned> selected;
     while (file.read(row)) {
+        if (o.beat && !o.cycle && cols.contains("cycle")) {
+            unsigned cycle=number<unsigned>(row[cols.at("cycle")]);
+            if (selected && cycle!=*selected)
+                throw std::invalid_argument("--beat needs one cycle, use --cycle");
+            selected=cycle;
+        }
         if (o.cycle && number<unsigned>(row[cols.at("cycle")])!=*o.cycle) continue;
         time.push_back(number(row[cols.at("t")]));
         for (auto& in: inputs) {
             in.pressure.push_back(number(row[in.p]));
             in.flow.push_back(number(row[in.q]));
+            if (o.beat) {
+                double area=in.area ? number(row[*in.area]) : tree[in.index].vessel.area_m2;
+                if (area<=0) throw std::invalid_argument("nonpositive beat area");
+                in.velocity.push_back(in.flow.back()/area);
+            }
         }
     }
     Results results(tree.size());
-    for (auto& in: inputs)
+    for (auto& in: inputs) {
         results[in.index]=analyze(time,in.pressure,in.flow,tree[in.index].vessel,o.cfg,
                                   in.index ? std::nullopt : o.rc);
+        if (o.beat) {
+            auto& entry=beats[in.index];
+            entry.velocity_source=in.area ? "Q/A(t)" : "Q/Aref";
+            entry.beat=analyze_beat(in.pressure,in.velocity,results[in.index]->dt,
+                                    o.cfg.rho,tree[in.index].vessel.speed_m_s,o.cfg.smooth);
+        }
+    }
+    for (auto& pair:o.pairs) {
+        auto measured=[&](const std::string& id) {
+            for (auto& in:inputs) if (tree[in.index].id==id) return true;
+            return false;
+        };
+        if (pair.up==pair.down || !measured(pair.up) || !measured(pair.down) || pair.length<=0)
+            throw std::invalid_argument("--pair needs distinct measured stations and positive distance");
+    }
     return results;
 }
 
@@ -289,12 +340,78 @@ void spacetime(const fs::path& dir, const std::vector<Station>& tree,
     out.close();
 }
 
+void beat_tables(const fs::path& dir, const Options& o, const std::vector<Station>& tree,
+                 const Beats& data, std::ofstream& report) {
+    auto pulse=output(dir/"pulse.csv"), pu=output(dir/"velocity_waves.csv"),
+         times=output(dir/"transit.csv");
+    pulse<<"id,period_s,hr_bpm,sbp_pa,dbp_pa,map_pa,pp_pa,max_dp_dt_pa_s,foot_s,peak_s,"
+           "notch_s,p1_s,p2_s,p1_pa,p2_pa,ap_pa,aix_ratio,morphology,velocity_source,"
+           "c_declared_m_s,c_pu_m_s,pu_r2,pu_points,c_sos_m_s\n";
+    pu<<"id,phase_s,u_m_s,dpf_pa,dpb_pa,di_W_m2,dif_W_m2,dib_W_m2\n";
+    times<<"up,down,distance_source,distance_m,pp_ratio,foot_delay_s,foot_pwv_m_s,"
+           "xcorr_delay_s,xcorr_pwv_m_s,xcorr,ambiguous,xcorr_dt_s\n";
+    report<<"\n## Single-cycle pulse analysis\n\n"
+             "Half-open periodic cycle. The P-U table includes the closing interval at phase zero. "
+             "Local speed estimates are diagnostics. The declared speed remains in both separations. "
+             "Timings in pulse.csv are offsets from the first sample. "
+             "AIx requires two resolved systolic peaks and one notch candidate.\n\n"
+             "| Site | Velocity | PP (Pa) | Morphology | PU speed (m/s) | Sum of squares (m/s) |\n"
+             "|---|---|---:|---|---:|---:|\n";
+    Indices ids;
+    for (std::size_t i=0; i<data.size(); ++i) {
+        if (!data[i].beat) continue;
+        auto& id=tree[i].id;
+        ids.emplace(id,i);
+        auto& beat=*data[i].beat;
+        auto& r=beat.pulse;
+        pulse<<id<<','<<r.period_s<<','<<60/r.period_s<<','<<r.sbp<<','<<r.dbp<<','<<r.map
+             <<','<<r.pp<<','<<r.max_dp_dt<<','<<r.foot_s<<','<<r.peak_s<<','<<r.notch_s
+             <<','<<r.p1_s<<','<<r.p2_s<<','<<r.p1<<','<<r.p2<<','<<r.augmentation_pa
+             <<','<<r.aix<<','<<r.morphology<<','<<data[i].velocity_source<<','
+             <<tree[i].vessel.speed_m_s<<','<<r.c_pu<<','<<r.pu_r2<<','<<r.pu_points
+             <<','<<r.c_sos<<'\n';
+        report<<"| "<<id<<" | "<<data[i].velocity_source<<" | "<<r.pp<<" | "<<r.morphology
+              <<" | "<<r.c_pu<<" | "<<r.c_sos<<" |\n";
+        for (std::size_t j=0; j<beat.waves.size(); ++j) {
+            auto& v=beat.waves[j];
+            pu<<id<<','<<j*beat.dt<<','<<v.u<<','<<v.dp_forward<<','<<v.dp_backward
+              <<','<<v.intensity<<','<<v.forward<<','<<v.backward<<'\n';
+        }
+    }
+    report<<"\nPath speeds use signed circular pressure delays. Verify a shared time origin "
+             "and delays below half a cycle. Speeds are omitted for unresolved or nonpositive delays. "
+             "Explicit pair distances are supplied by the caller.\n\n"
+             "| Path | Distance (m) | Foot PWV (m/s) | Correlation PWV (m/s) | Peak correlation |\n"
+             "|---|---:|---:|---:|---:|\n";
+    auto emit=[&](std::size_t u,std::size_t d,double length,const char* source) {
+        auto t=transit(*data[u].beat,*data[d].beat,length,o.cfg.timing_bound_s);
+        times<<tree[u].id<<','<<tree[d].id<<','<<source<<','<<length<<','<<t.pp_ratio<<','
+             <<t.foot_delay_s<<','<<t.foot_pwv<<','<<t.correlation_delay_s<<','
+             <<t.correlation_pwv<<','<<t.correlation<<','<<t.ambiguous<<','<<t.correlation_dt<<'\n';
+        report<<"| "<<tree[u].id<<" to "<<tree[d].id<<" | "<<length<<" | "<<t.foot_pwv
+              <<" | "<<t.correlation_pwv<<" | "<<t.correlation<<" |\n";
+    };
+    for (std::size_t i=1; i<data.size(); ++i) if (data[i].beat) {
+        auto u=*tree[i].parent;
+        double length=tree[i].length_m;
+        while (!data[u].beat) {
+            length+=tree[u].length_m;
+            u=*tree[u].parent;
+        }
+        emit(u,i,length,"tree");
+    }
+    for (auto& pair:o.pairs) emit(ids.at(pair.up),ids.at(pair.down),pair.length,"explicit");
+    pulse.close();
+    times.close();
+    pu.close();
+}
+
 void report(const fs::path& dir, const Options& o, const Series& time,
-            const std::vector<Station>& tree, const Results& results) {
+            const std::vector<Station>& tree, const Results& results, const Beats& beats) {
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.1\n\n"
+    out<<"# EONWaveAnalysis 0.2\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";
@@ -347,6 +464,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
            <<o.rc->resistance<<" Pa s/m³, C = "<<o.rc->compliance<<" m³/Pa, P∞ = "
            <<o.rc->asymptote_pa<<" Pa, initial reservoir pressure = "<<o.rc->initial_pa<<" Pa.\n";
     else out<<"Reservoir disabled. Supply --rc with independent parameters and root inflow.\n";
+    if (o.beat) beat_tables(dir,o,tree,beats,out);
     out.close();
 }
 } // namespace
@@ -359,12 +477,13 @@ int main(int argc, char** argv) {
         auto tree=topology(argv[1]);
         auto net=scatter(tree,opts.cfg.rho);
         Series time;
-        auto results=calculate(argv[2],tree,opts,time);
+        Beats beats(tree.size());
+        auto results=calculate(argv[2],tree,opts,time,beats);
         fs::path dir=argv[3];
         if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
         export_tables(dir,tree,net,results,time,opts);
         spacetime(dir,tree,net,results,time);
-        report(dir,opts,time,tree,results);
+        report(dir,opts,time,tree,results,beats);
         std::cout<<"Analyzed "<<time.size()<<" samples at "<<1/results.front()->dt
                  <<" Hz. Results in "<<dir<<'\n';
     } catch (const std::exception& e) {

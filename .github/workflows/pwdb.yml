@@ -1,0 +1,31 @@
+name: PWDB reference
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/pwdb.yml', 'tests/pwdb_reference.py', 'tools/pwdb.py']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build eon-wave
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 2
+      - name: Fetch verified public PWDB v0.2.0 inputs
+        working-directory: build
+        run: |
+          for file in pwdb_onset_times.csv pwdb_pw_indices.csv PWs_csv.zip; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+              "https://zenodo.org/records/3275625/files/${file}?download=1" --output "$file"
+          done
+          md5sum --check <<'SUMS'
+          1103ddc3852d6f2164b981582fad8d23  pwdb_onset_times.csv
+          87946898d39d5a6d894901ad39f6b546  pwdb_pw_indices.csv
+          81067f96d6078bbbb5cd9fce5d73f5bd  PWs_csv.zip
+          SUMS
+      - name: Compare exported pulse indices
+        run: python3 tests/pwdb_reference.py build/eon-wave build

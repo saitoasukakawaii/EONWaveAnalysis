@@ -1,4 +1,4 @@
-#include <eonwave/wave.hpp>
+#include "signal.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -16,7 +16,9 @@ void floor_check(double x) {
         throw std::invalid_argument("relative floor must be in [1e-13,1)");
 }
 
-Series prepare(std::span<const double> x, bool smooth) {
+} // namespace
+
+Series detail::prepare(std::span<const double> x, bool smooth) {
     Series out(x.begin(), x.end());
     for (std::size_t i = 0; i < x.size(); ++i) {
         if (!std::isfinite(x[i])) throw std::invalid_argument("nonfinite signal");
@@ -26,6 +28,7 @@ Series prepare(std::span<const double> x, bool smooth) {
     return out;
 }
 
+namespace {
 double norm_inf(std::span<const double> x) {
     double m = 0;
     for (double v : x) m = std::max(m, std::abs(v));
@@ -109,7 +112,7 @@ Analysis analyze(std::span<const double> time, std::span<const double> pressure,
     const double z = out.z = vessel.impedance(cfg.rho);
     const double dt = out.dt = (time.back()-time.front())/(n-1);
     positive(dt);
-    auto p = prepare(pressure, cfg.smooth), q = prepare(flow, cfg.smooth);
+    auto p = detail::prepare(pressure, cfg.smooth), q = detail::prepare(flow, cfg.smooth);
     Series f(n), b(n);
     double forward = 0, backward = 0;
     double pr = rc ? rc->initial_pa : 0;
