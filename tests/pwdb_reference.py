@@ -13,6 +13,7 @@ exe, database = map(Path, sys.argv[1:])
 sites = ["AorticRoot", "IliacBif"]
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
+    tree = root / "tree.csv"
     with (database / "pwdb_pw_indices.csv").open(encoding="utf-8-sig") as stream:
         reference = csv.DictReader(stream, skipinitialspace=True)
         selected = {1+729*k for k in range(6)}

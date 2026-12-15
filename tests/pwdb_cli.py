@@ -110,3 +110,21 @@ with tempfile.TemporaryDirectory() as d:
     assert metadata["sites"]["IliacBif"] == {
         "original_samples": 400, "output_samples": 500, "phase_interpolation": "periodic_linear",
         "onset_shift_samples": {"P": 25, "U": 25, "A": 25}}
+
+    # Exercise the external reference runner including its native-period path
+    # without downloading the database in routine CI.
+    subjects = [1+729*k for k in range(6)]
+    with zipfile.ZipFile(archive, "w") as z:
+        for site, length in zip(sites, (500, 498)):
+            for channel in ("P", "U", "A"):
+                header = "Subject Number, " + ", ".join(f"pt{i+1}" for i in range(length))
+                values = {"P": [80, 100], "U": [.12, .15], "A": [.0004, .00042]}[channel]
+                samples = ",".join(map(str, values*(length//2)))
+                rows = "".join(f"{sid},{samples}\n" for sid in subjects)
+                z.writestr(f"PWs_{site}_{channel}.csv", header+"\n"+rows)
+    onsets.write_text(onsets.read_text().splitlines()[0]+"\n"+"".join(
+        f"{sid},0,0,0,.05,.05,.05\n" for sid in subjects))
+    fields = [site+"_"+label for site in sites for label in ("SBP_V","DBP_V","MBP","PP")]
+    (root/"pwdb_pw_indices.csv").write_text("Subject Number, Age, "+", ".join(fields)+"\n"+
+        "".join(f"{sid},25,100,80,90,20,100,80,90,20\n" for sid in subjects))
+    invoke(sys.executable, Path(__file__).with_name("pwdb_reference.py"), exe, root)
