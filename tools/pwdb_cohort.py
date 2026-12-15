@@ -75,7 +75,7 @@ def audit(executable, directory, output, window_ms=32, *, sites=SITES, subjects=
             if site == sites[0]:
                 writer.writerow(["site", "age", *data.fieldnames, "ref_ap_mmhg",
                                  "ref_ap_over_pp", "ref_ptt_s", "restored_foot_lag_s"])
-            seen, methods = set(), Counter()
+            seen, methods, feet = set(), Counter(), Counter()
             errors = {k: [] for k in METRICS}
             ai_valid = 0
             strict, candidate, common, timing, onset_error = [], [], [], [], []
@@ -106,6 +106,7 @@ def audit(executable, directory, output, window_ms=32, *, sites=SITES, subjects=
                         candidate.append(e)
                         if not r["aix_ratio"]:
                             common.append(e)
+                feet[r["foot_method"]] += 1
                 foot = optional(r["foot_s"])
                 offset = float(offsets[sid][site+"_P"])-float(offsets[sid]["AorticRoot_P"])
                 ptt = reference(ref, site, "PTT")
@@ -126,13 +127,13 @@ def audit(executable, directory, output, window_ms=32, *, sites=SITES, subjects=
             if seen != expected:
                 raise ValueError(f"{site}: missing subjects")
             result = {"pressure_mmhg": {k: stats(v) for k, v in errors.items()},
-                      "methods": dict(methods), "ap_reference_count": ai_valid,
+                      "methods": dict(methods), "foot_methods": dict(feet), "ap_reference_count": ai_valid,
                       "strict_aix_error_pp": stats(strict), "candidate_aix_error_pp": stats(candidate),
                       "additional_aix_error_pp": stats(common), "onset_vs_ptt_ms": stats(onset_error),
                       "restored_foot_vs_ptt_ms": stats(timing)}
             summary["sites"][site] = result
             print(f"{site}: n={len(seen)} reference_AP={ai_valid} strict={len(strict)} "
-                  f"candidate={len(candidate)} AIx_pp={stats(candidate)} foot_ms={stats(timing)}",
+                  f"feet={dict(feet)} candidate={len(candidate)} AIx_pp={stats(candidate)} foot_ms={stats(timing)}",
                   flush=True)
     summary["pressure_mmhg"] = stats(pressure_errors)
     summary["violations"] = len(violations)

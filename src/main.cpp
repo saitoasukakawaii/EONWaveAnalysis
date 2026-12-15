@@ -16,7 +16,7 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
-    "  [--beat [--shoulder-ms WINDOW] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
+    "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
 using Row = std::vector<std::string>;
 using Indices = std::map<std::string,std::size_t>;
 using Results = std::vector<std::optional<Analysis>>;
@@ -32,6 +32,7 @@ using Beats = std::vector<BeatData>;
 struct Options {
     bool beat=false;
     double shoulder_window_s=0;
+    Scalar event_fraction;
     std::vector<Pair> pairs;
     Settings cfg;
     std::optional<Reservoir> rc;
@@ -61,6 +62,7 @@ Options parse(int argc, char** argv) {
         else if (key=="--floor") o.cfg.relative_floor=number(next());
         else if (key=="--timing-bound") o.cfg.timing_bound_s=number(next());
         else if (key=="--smooth") o.cfg.smooth=true;
+        else if (key=="--events") o.event_fraction=number(next());
         else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
@@ -68,6 +70,8 @@ Options parse(int argc, char** argv) {
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
+    if (o.event_fraction && (!o.beat || *o.event_fraction<=0 || *o.event_fraction>1))
+        throw std::invalid_argument("--events requires --beat and a fraction in (0,1]");
     if (!o.beat && o.shoulder_window_s!=0) throw std::invalid_argument("--shoulder-ms requires --beat");
     if (!o.beat && !o.pairs.empty()) throw std::invalid_argument("--pair requires --beat");
     return o;
@@ -432,7 +436,7 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
     pulse<<"id,period_s,hr_bpm,sbp_pa,dbp_pa,map_pa,pp_pa,max_dp_dt_pa_s,foot_s,peak_s,"
            "notch_s,p1_s,p2_s,p1_pa,p2_pa,ap_pa,aix_ratio,morphology,velocity_source,"
            "c_declared_m_s,c_pu_m_s,pu_r2,pu_points,c_sos_m_s,candidate_method,window_samples,"
-           "candidate_p1_s,candidate_p2_s,candidate_p1_pa,candidate_p2_pa,candidate_ap_pa,candidate_aix_ratio\n";
+           "candidate_p1_s,candidate_p2_s,candidate_p1_pa,candidate_p2_pa,candidate_ap_pa,candidate_aix_ratio,foot_method\n";
     pu<<"id,phase_s,u_m_s,dpf_pa,dpb_pa,di_W_m2,dif_W_m2,dib_W_m2\n";
     times<<"up,down,distance_source,distance_m,pp_ratio,foot_delay_s,foot_pwv_m_s,"
            "xcorr_delay_s,xcorr_pwv_m_s,xcorr,ambiguous,xcorr_dt_s\n";
@@ -458,7 +462,7 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
              <<tree[i].vessel.speed_m_s<<','<<r.c_pu<<','<<r.pu_r2<<','<<r.pu_points
              <<','<<r.c_sos<<','<<r.candidate.method<<','<<r.candidate.window_samples
              <<','<<r.candidate.p1_s<<','<<r.candidate.p2_s<<','<<r.candidate.p1_pa
-             <<','<<r.candidate.p2_pa<<','<<r.candidate.ap_pa<<','<<r.candidate.aix<<'\n';
+             <<','<<r.candidate.p2_pa<<','<<r.candidate.ap_pa<<','<<r.candidate.aix<<','<<r.foot_method<<'\n';
         report<<"| "<<id<<" | "<<data[i].velocity_source<<" | "<<r.pp<<" | "<<r.morphology
               <<" | "<<r.c_pu<<" | "<<r.c_sos<<" |\n";
         for (std::size_t j=0; j<beat.waves.size(); ++j) {
@@ -466,6 +470,31 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
             pu<<id<<','<<j*beat.dt<<','<<v.u<<','<<v.dp_forward<<','<<v.dp_backward
               <<','<<v.intensity<<','<<v.forward<<','<<v.backward<<'\n';
         }
+    }
+    if (o.event_fraction) {
+        auto events=output(dir/"events.csv");
+        events<<"id,type,intervals,wraps,start_s,end_s,duration_s,peak_s,delta_p_pa,"
+                "peak_wi_W_m2_s2,integral_wi_W_m2_s\n";
+        report<<"\n### Directional events\n\n"
+                 "Contiguous same-sign directional pressure increments with at least "
+              <<100 * *o.event_fraction
+              <<"% of the site's maximum absolute directional intensity. "
+                "The closing interval belongs to the same periodic beat. Signed integrals "
+                "use derivative-normalized intensity. See events.csv.\n\n"
+                "| Site | FCW | FEW | BCW | BEW |\n|---|---:|---:|---:|---:|\n";
+        for (std::size_t i=0; i<data.size(); ++i) if (data[i].beat) {
+            Indices counts;
+            for (auto& e:wave_events(*data[i].beat,*o.event_fraction)) {
+                ++counts[e.type];
+                events<<tree[i].id<<','<<e.type<<','<<e.intervals<<','<<e.wraps<<','
+                      <<e.start_s<<','<<e.end_s<<','<<e.duration_s<<','<<e.peak_s<<','
+                      <<e.delta_p_pa<<','<<e.peak_wi<<','<<e.integral_wi<<'\n';
+            }
+            report<<"| "<<tree[i].id;
+            for (auto type:{"FCW","FEW","BCW","BEW"}) report<<" | "<<counts[type];
+            report<<" |\n";
+        }
+        events.close();
     }
     if (o.shoulder_window_s>0)
         report<<"\nExploratory landmarks use a centered quadratic Savitzky-Golay fit with "

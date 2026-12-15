@@ -104,3 +104,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(svg.findall(".//{*}polyline")) == 4
     assert len(svg.findall(".//{*}circle/{*}title")) == 10
     assert "pulse.svg" in (beat / "report.md").read_text(encoding="utf8")
+
+    advanced = tmp / "advanced"
+    run(tree, data, advanced, "--beat", "--shoulder-ms", "32", "--events", ".01")
+    candidates = rows(advanced / "pulse.csv")
+    assert candidates[0]["candidate_method"] == "two_peaks"
+    assert candidates[0]["window_samples"] == "17"
+    close(candidates[0]["candidate_aix_ratio"], .2)
+    assert (advanced/"waves.csv").read_bytes() == (beat/"waves.csv").read_bytes()
+    events = rows(advanced/"events.csv")
+    assert {e["type"] for e in events} == {"FCW", "FEW", "BCW", "BEW"}
+    for e in events:
+        assert (float(e["integral_wi_W_m2_s"])>0) == e["type"].startswith("F")
+        assert (float(e["delta_p_pa"])>0) == (e["type"][1]=="C")
+    run(tree, data, tmp/"no_beat", "--events", ".01", error="requires --beat")
+    run(tree, data, tmp/"bad_threshold", "--beat", "--events", "0", error="fraction")

@@ -71,6 +71,79 @@ void landmarks() {
     check(!single.pulse.aix && single.pulse.notch_s,"unresolved pair");
 }
 
+void pressure_only() {
+    auto p=pulse();
+    auto raw=analyze_pressure(p,dt);
+    auto filtered=analyze_pressure(p,dt,false,.032);
+    check(filtered.candidate.method=="two_peaks" && filtered.candidate.window_samples==17,
+          "retain strict landmarks");
+    near(filtered.aix.value(),filtered.candidate.aix.value());
+    near(filtered.sbp,raw.sbp);
+    near(filtered.map,raw.map);
+    check(!raw.candidate.aix && !filtered.c_sos && !filtered.c_pu,"no velocity inference");
+    // Two smooth increases separated by a shoulder, without a local maximum.
+    for (std::size_t j=0; j<p.size(); ++j) {
+        const double t=j*dt;
+        auto sigmoid=[&](double x) {return 1./(1.+std::exp(-x/.012));};
+        p[j]=10000+3200*sigmoid(t-.08)+800*sigmoid(t-.18)-4000*sigmoid(t-.32);
+    }
+    auto shoulder=analyze_pressure(p,dt,false,.032);
+    check(!shoulder.aix && shoulder.candidate.method=="sg_early_shoulder","early shoulder");
+    near(shoulder.candidate.aix.value(),.20,.05);
+    std::rotate(p.begin(),p.begin()+80,p.end());
+    auto shifted=analyze_pressure(p,dt,false,.032);
+    near(shifted.candidate.aix.value(),shoulder.candidate.aix.value());
+    near(std::remainder(*shifted.candidate.p1_s-*shoulder.candidate.p1_s+.16,1),0);
+    auto flat=analyze_pressure(Series(500,1.e4),dt,false,.032);
+    check(!flat.candidate.aix,"flat shoulder");
+    for (double window:{-.1,.001,.4}) {
+        try {
+            (void)analyze_pressure(p,dt,false,window);
+            throw std::runtime_error("bad SG window accepted");
+        } catch (const std::invalid_argument&) {}
+    }
+}
+void events() {
+    // Known pressure increments including a forward compression across phase zero.
+    Series f(20,0), b(20,0);
+    f[19]=10; f[0]=20; f[1]=10; f[5]=-40;
+    b[1]=20; b[2]=10; b[10]=-30;
+    Series p(20), u(20);
+    double pf=0,pb=0;
+    for (int j=0; j<20; ++j) {
+        pf+=f[j]; pb+=b[j];
+        p[j]=10000+pf+pb;
+        u[j]=(pf-pb)/5300;
+    }
+    auto beat=analyze_beat(p,u,.01,1060,5);
+    auto list=wave_events(beat,.01);
+    check(list.size()==4,"one event of each type");
+    check(list[0].type=="BCW" && list[1].type=="FEW" &&
+          list[2].type=="BEW" && list[3].type=="FCW","wave labels");
+    auto& e=list[3];
+    check(e.wraps && e.intervals==3,"wrap once");
+    near(e.start_s,.18);
+    near(e.end_s,.01);
+    near(e.duration_s,.03);
+    near(e.peak_s,0);
+    near(e.delta_p_pa,40);
+    near(e.peak_wi,400/5300./.0001);
+    near(e.integral_wi,600/5300./.01);
+    near(list[0].integral_wi,-500/5300./.01);
+    near(list[1].delta_p_pa,-40);
+    near(list[2].peak_wi,-900/5300./.0001);
+    check(wave_events(beat,.75).size()==1,"global threshold");
+    check(wave_events(analyze_signal(Series(32,10000)),.01).empty(),"flat events");
+}
+
+void retry_foot() {
+    auto p=pulse();
+    p[115]=16000; // force the largest positive derivative at a late spike
+    auto r=analyze_pressure(p,dt);
+    check(r.foot_method=="initial_rise","initial upstroke fallback");
+    near(*r.foot_s,.05);
+    check(r.max_dp_dt>1e5,"retain maximum derivative");
+}
 void delays() {
     auto p=pulse();
     std::rotate(p.begin(),p.begin()+35,p.end()); // foot near the cycle boundary
@@ -107,5 +180,8 @@ void delays() {
 } // namespace
 int main() {
     landmarks();
+    pressure_only();
+    events();
+    retry_foot();
     delays();
 }

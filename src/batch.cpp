@@ -57,7 +57,7 @@ void run(double window) {
     std::cout<<std::setprecision(17)
              <<"subject,n,sbp_mmhg,dbp_mmhg,map_mmhg,pp_mmhg,foot_s,peak_s,notch_s,"
                "morphology,ap_mmhg,aix_ratio,candidate_method,window_samples,"
-               "candidate_p1_s,candidate_p2_s,candidate_ap_mmhg,candidate_aix_ratio\n";
+               "candidate_p1_s,candidate_p2_s,candidate_ap_mmhg,candidate_aix_ratio,foot_method\n";
     Series p;
     while (std::getline(std::cin,line)) {
         auto row=split(line);
@@ -83,7 +83,7 @@ void run(double window) {
         field(c.p2_s);
         field(c.ap_pa,1/pa_per_mmhg);
         field(c.aix);
-        std::cout<<'\n';
+        std::cout<<','<<r.foot_method<<'\n';
     }
     std::cout.flush();
     if (ids.empty() || std::cin.bad() || !std::cout) throw std::runtime_error("incomplete stream");

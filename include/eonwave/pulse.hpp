@@ -16,6 +16,7 @@ struct Pulse {
     Scalar c_sos, c_pu, pu_r2;
     std::size_t pu_points{};
     std::string morphology;
+    std::string foot_method = "unresolved";
     Augmentation candidate; // exploratory, separate from strict two-peak result
 };
 
@@ -41,6 +42,17 @@ Pulse analyze_pressure(std::span<const double> pressure, double dt,
 Beat analyze_beat(std::span<const double> pressure, std::span<const double> velocity,
                   double dt, double rho, double speed_m_s, bool smooth=false,
                   double shoulder_window_s=0);
+
+struct WaveEvent {
+    std::string type; // FCW, FEW, BCW or BEW
+    std::size_t intervals{};
+    bool wraps{};
+    double start_s{}, end_s{}, duration_s{}, peak_s{}, delta_p_pa{};
+    double peak_wi{}, integral_wi{}; // W/(m² s²), W/(m² s), signed
+};
+
+// Fraction of the larger absolute directional peak, common to both directions.
+std::vector<WaveEvent> wave_events(const Beat& beat, double fraction);
 
 struct Transit {
     Scalar foot_delay_s, foot_pwv, correlation_delay_s, correlation_pwv, correlation;

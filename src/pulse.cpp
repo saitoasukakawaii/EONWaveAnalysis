@@ -38,16 +38,38 @@ void fit_loop(Pulse& r, const Series& p, const Series& u, double rho, std::size_
 
 // Explicit local extrema only. An unresolved shoulder must not turn
 // into an invented second peak or an augmentation of zero.
-void landmarks(Pulse& r, const Series& p, std::size_t slope, double dt) {
+void landmarks(Pulse& r, const Series& p, std::size_t& slope, double dt) {
     const auto n=p.size();
     auto at=[&](std::size_t k){return p[k%n];};
     const auto peak=std::max_element(p.begin(),p.end())-p.begin();
     r.peak_s=peak*dt;
-    const double foot=slope*dt-(p[slope]-r.dbp)/r.max_dp_dt;
+    double foot=slope*dt-(p[slope]-r.dbp)/r.max_dp_dt;
+    double peak_age=wrap(*r.peak_s-foot,r.period_s)/r.period_s;
+    r.foot_method="max_slope";
+    // A sharp late feature can put the global tangent at the peak itself.
+    // Retain the global derivative statistic, but retry the tangent only on
+    // the initial rise from the minimum toward 70% of the pulse pressure.
+    if (peak_age<.025 || peak_age>.50) {
+        const auto low=std::size_t(std::min_element(p.begin(),p.end())-p.begin());
+        double best=0;
+        for (std::size_t k=low+n; k<low+2*n; ++k) {
+            if (at(k+1)>r.dbp+.70*r.pp) break;
+            double gradient=(at(k+1)-at(k-1))/(2*dt);
+            if (gradient>best) {
+                best=gradient;
+                slope=k%n;
+            }
+        }
+        if (best>0) {
+            foot=slope*dt-(p[slope]-r.dbp)/best;
+            peak_age=wrap(*r.peak_s-foot,r.period_s)/r.period_s;
+            r.foot_method="initial_rise";
+        }
+    }
     r.foot_s=wrap(foot,r.period_s);
-    const double peak_age=wrap(*r.peak_s-foot,r.period_s)/r.period_s;
     r.morphology="unresolved_notch";
-    if (peak_age>.50) {
+    if (peak_age<.025 || peak_age>.50) {
+        r.foot_method="unresolved";
         r.morphology="inconsistent_upstroke";
         r.foot_s.reset();
         return;
