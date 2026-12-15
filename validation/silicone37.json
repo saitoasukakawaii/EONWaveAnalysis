@@ -1,0 +1,30 @@
+{
+  "input": "synthetic 1-20 Hz, 1 mL/s per tone, 50 mL/s mean, 128 Hz sampling",
+  "model": "2011 Table 2 linearized, pure resistance, 9 cells per taper",
+  "outlets": 16,
+  "dc_z_pa_s_m3": 240926676.52376634,
+  "max_flow_residual_over_inflow": 8.61793586708657e-16,
+  "reduced_5_20_hz_sites": 37,
+  "zin_relative_l2_vs_27_cells": {
+    "3": 0.01507959057372231,
+    "9": 0.0014839903932592907
+  },
+  "voigt_over_elastic_midpoint_flow_l2": {
+    "15": {
+      "1-4 Hz": 0.9926941157319067,
+      "5-20 Hz": 0.7613164267346961
+    },
+    "24": {
+      "1-4 Hz": 1.0044139872852635,
+      "5-20 Hz": 0.29749955425949504
+    },
+    "30": {
+      "1-4 Hz": 0.9049991151977869,
+      "5-20 Hz": 0.5457988827276083
+    },
+    "3": {
+      "1-4 Hz": 1.0222299799948238,
+      "5-20 Hz": 0.4878349332079532
+    }
+  }
+}
