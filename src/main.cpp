@@ -16,7 +16,7 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
-    "  [--beat [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
+    "  [--beat [--shoulder-ms WINDOW] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
 using Row = std::vector<std::string>;
 using Indices = std::map<std::string,std::size_t>;
 using Results = std::vector<std::optional<Analysis>>;
@@ -31,6 +31,7 @@ struct BeatData {
 using Beats = std::vector<BeatData>;
 struct Options {
     bool beat=false;
+    double shoulder_window_s=0;
     std::vector<Pair> pairs;
     Settings cfg;
     std::optional<Reservoir> rc;
@@ -60,12 +61,14 @@ Options parse(int argc, char** argv) {
         else if (key=="--floor") o.cfg.relative_floor=number(next());
         else if (key=="--timing-bound") o.cfg.timing_bound_s=number(next());
         else if (key=="--smooth") o.cfg.smooth=true;
+        else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
         else if (key=="--rc")
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
+    if (!o.beat && o.shoulder_window_s!=0) throw std::invalid_argument("--shoulder-ms requires --beat");
     if (!o.beat && !o.pairs.empty()) throw std::invalid_argument("--pair requires --beat");
     return o;
 }
@@ -179,7 +182,7 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
             auto& entry=beats[in.index];
             entry.velocity_source=in.area ? "Q/A(t)" : "Q/Aref";
             entry.beat=analyze_beat(in.pressure,in.velocity,results[in.index]->dt,
-                                    o.cfg.rho,tree[in.index].vessel.speed_m_s,o.cfg.smooth);
+                                    o.cfg.rho,tree[in.index].vessel.speed_m_s,o.cfg.smooth,o.shoulder_window_s);
         }
     }
     for (auto& pair:o.pairs) {
@@ -428,7 +431,8 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
          times=output(dir/"transit.csv");
     pulse<<"id,period_s,hr_bpm,sbp_pa,dbp_pa,map_pa,pp_pa,max_dp_dt_pa_s,foot_s,peak_s,"
            "notch_s,p1_s,p2_s,p1_pa,p2_pa,ap_pa,aix_ratio,morphology,velocity_source,"
-           "c_declared_m_s,c_pu_m_s,pu_r2,pu_points,c_sos_m_s\n";
+           "c_declared_m_s,c_pu_m_s,pu_r2,pu_points,c_sos_m_s,candidate_method,window_samples,"
+           "candidate_p1_s,candidate_p2_s,candidate_p1_pa,candidate_p2_pa,candidate_ap_pa,candidate_aix_ratio\n";
     pu<<"id,phase_s,u_m_s,dpf_pa,dpb_pa,di_W_m2,dif_W_m2,dib_W_m2\n";
     times<<"up,down,distance_source,distance_m,pp_ratio,foot_delay_s,foot_pwv_m_s,"
            "xcorr_delay_s,xcorr_pwv_m_s,xcorr,ambiguous,xcorr_dt_s\n";
@@ -452,7 +456,9 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
              <<','<<r.p1_s<<','<<r.p2_s<<','<<r.p1<<','<<r.p2<<','<<r.augmentation_pa
              <<','<<r.aix<<','<<r.morphology<<','<<data[i].velocity_source<<','
              <<tree[i].vessel.speed_m_s<<','<<r.c_pu<<','<<r.pu_r2<<','<<r.pu_points
-             <<','<<r.c_sos<<'\n';
+             <<','<<r.c_sos<<','<<r.candidate.method<<','<<r.candidate.window_samples
+             <<','<<r.candidate.p1_s<<','<<r.candidate.p2_s<<','<<r.candidate.p1_pa
+             <<','<<r.candidate.p2_pa<<','<<r.candidate.ap_pa<<','<<r.candidate.aix<<'\n';
         report<<"| "<<id<<" | "<<data[i].velocity_source<<" | "<<r.pp<<" | "<<r.morphology
               <<" | "<<r.c_pu<<" | "<<r.c_sos<<" |\n";
         for (std::size_t j=0; j<beat.waves.size(); ++j) {
@@ -461,6 +467,11 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
               <<','<<v.intensity<<','<<v.forward<<','<<v.backward<<'\n';
         }
     }
+    if (o.shoulder_window_s>0)
+        report<<"\nExploratory landmarks use a centered quadratic Savitzky-Golay fit with "
+              <<data.front().beat->pulse.candidate.window_samples
+              <<" samples. The symmetric window has no time shift. Candidate columns retain "
+                "raw pressures at selected samples. Standard pressure and wave analysis are unchanged.\n";
     report<<"\nPath speeds use signed circular pressure delays. Verify a shared time origin "
              "and delays below half a cycle. Speeds are omitted for unresolved or nonpositive delays. "
              "Explicit pair distances are supplied by the caller.\n\n"
@@ -494,7 +505,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.2\n\n"
+    out<<"# EONWaveAnalysis 0.3\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";

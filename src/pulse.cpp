@@ -87,6 +87,112 @@ void landmarks(Pulse& r, const Series& p, std::size_t slope, double dt) {
     r.morphology="two_peaks";
 }
 
+// Orthogonal projection on {1, j, j² - mean(j²)}. The sign of the
+// quadratic coefficient gives the sign of the fitted second derivative.
+void augmentation(Pulse& r, const Series& p, double dt, double window) {
+    auto& c=r.candidate;
+    const auto n=p.size();
+    if (!std::isfinite(window) || window<0 || window>r.period_s/4)
+        throw std::invalid_argument("shoulder window must not exceed a quarter cycle");
+    if (window==0) return;
+    const auto h=std::size_t(std::round(window/(2*dt)));
+    if (h<2 || 2*h+1>n/4)
+        throw std::invalid_argument("shoulder window needs 5 samples to a quarter cycle");
+    c.window_samples=2*h+1;
+    c.method="unresolved";
+    if (!r.foot_s || !r.peak_s) return;
+    auto assign=[&](std::size_t a,std::size_t b,const char* method) {
+        c.method=method;
+        c.p1_s=(a%n)*dt;
+        c.p2_s=(b%n)*dt;
+        c.p1_pa=p[a%n];
+        c.p2_pa=p[b%n];
+        c.ap_pa=*c.p2_pa-*c.p1_pa;
+        c.aix=*c.ap_pa/r.pp;
+    };
+    if (r.aix) {
+        assign(std::lround(*r.p1_s/dt),std::lround(*r.p2_s/dt),"two_peaks");
+        return;
+    }
+    const double m2=double(h)*(h+1)/3;
+    double denominator=0;
+    for (std::size_t j=0; j<=2*h; ++j) {
+        const double x=double(j)-h;
+        denominator+=std::pow(x*x-m2,2);
+    }
+    Series curvature(n), fit(n);
+    for (std::size_t i=0; i<n; ++i) {
+        double sum=0, dot=0;
+        for (std::size_t j=0; j<=2*h; ++j) {
+            double y=p[(i+n+j-h)%n]-r.dbp;
+            double x=double(j)-h;
+            sum+=y;
+            dot+=y*(x*x-m2);
+        }
+        curvature[i]=dot/denominator;
+        fit[i]=sum/c.window_samples-m2*curvature[i];
+    }
+    const double foot=*r.foot_s/dt;
+    const auto peak=std::size_t(std::lround(foot+wrap(*r.peak_s-*r.foot_s,r.period_s)/dt));
+    auto limit=foot+.35*n;
+    if (r.notch_s) limit=std::min(limit,foot+wrap(*r.notch_s-*r.foot_s,r.period_s)/dt-h);
+    if (peak>limit) return;
+    auto value=[&](std::size_t i){return fit[i%n];};
+    // Resolve a distinct local maximum first. Otherwise allow one pre-peak
+    // shoulder only if a flattening is followed by a renewed pressure rise.
+    std::vector<std::size_t> maxima, shoulders;
+    for (auto k=std::size_t(std::ceil(foot+.055*n)); k<limit; ++k) {
+        if (value(k)<.55*r.pp || std::abs(double(k)-peak)<std::max(.04*n,2.*h)) continue;
+        if (value(k)>value(k-1) && value(k)>=value(k+1)) {
+            double dip=value(k);
+            for (auto j=std::min(peak,k); j<=std::max(peak,k); ++j)
+                dip=std::min(dip,value(j));
+            if (value(k)-dip>=.01*r.pp) maxima.push_back(k);
+        }
+        if (k>=peak || curvature[(k-1)%n]>=0 || curvature[k%n]<0) continue;
+        double slope=value(k+1)-value(k-1);
+        if (slope<0 || slope>.7*dt*r.max_dp_dt || value(peak)-value(k)<.02*r.pp) continue;
+        double recovery=0;
+        for (auto j=k+1; j<peak; ++j)
+            recovery=std::max(recovery,value(j+1)-value(j-1)-slope);
+        if (recovery>.12*dt*r.max_dp_dt) shoulders.push_back(k);
+    }
+    if (maxima.size()==1) {
+        auto k=maxima.front();
+        assign(std::min(k,peak),std::max(k,peak),"sg_pair");
+    } else if (maxima.empty() && shoulders.size()==1) {
+        assign(shoulders.front(),peak,"sg_early_shoulder");
+    } else if (!maxima.empty() || !shoulders.empty()) {
+        c.method="ambiguous";
+    }
+}
+
+std::size_t extract(Pulse& r, const Series& p, double dt, double window) {
+    const auto n=p.size();
+    r.period_s=dt*n;
+    auto [lo,hi]=std::minmax_element(p.begin(),p.end());
+    r.sbp=*hi;
+    r.dbp=*lo;
+    r.pp=*hi-*lo;
+    r.map=std::accumulate(p.begin(),p.end(),0.)/n;
+    std::size_t slope=0;
+    for (std::size_t i=0; i<n; ++i) {
+        double derivative=(p[(i+1)%n]-p[i?i-1:n-1])/(2*dt);
+        if (derivative>r.max_dp_dt) {
+            r.max_dp_dt=derivative;
+            slope=i;
+        }
+    }
+    if (!std::isfinite(r.pp+r.max_dp_dt) || !std::isfinite(r.map))
+        throw std::overflow_error("pressure calculation overflow");
+    if (r.pp<=1e-13*std::max(std::abs(*lo),std::abs(*hi)) || r.max_dp_dt<=0)
+        r.morphology="flat_or_unresolved";
+    else
+        landmarks(r,p,slope,dt);
+    augmentation(r,p,dt,window);
+    return slope;
+}
+
 // Equal-duration bins for long cycles, including fractional edge samples.
 // Bound the direct cyclic correlation cost without changing the period.
 Series centered(const Series& p, std::size_t count) {
@@ -102,8 +208,17 @@ Series centered(const Series& p, std::size_t count) {
 }
 } // namespace
 
+Pulse analyze_pressure(std::span<const double> pressure, double dt, bool smooth,
+                       double shoulder_window_s) {
+    if (pressure.size()<16 || !(dt>0) || !std::isfinite(dt*pressure.size()))
+        throw std::invalid_argument("pressure cycle needs at least 16 samples and positive dt");
+    Pulse pulse;
+    extract(pulse,detail::prepare(pressure,smooth),dt,shoulder_window_s);
+    return pulse;
+}
+
 Beat analyze_beat(std::span<const double> pressure, std::span<const double> velocity,
-                  double dt, double rho, double speed, bool smooth) {
+                  double dt, double rho, double speed, bool smooth, double shoulder_window_s) {
     const auto n=pressure.size();
     if (n<16 || velocity.size()!=n || !(dt>0 && rho>0 && speed>0)
         || !std::isfinite(dt*n) || !std::isfinite(rho*speed) || rho*speed==0)
@@ -114,16 +229,10 @@ Beat analyze_beat(std::span<const double> pressure, std::span<const double> velo
     auto& p=result.pressure;
     p=detail::prepare(pressure,smooth);
     const auto u=detail::prepare(velocity,smooth);
-    r.period_s=dt*n;
-    auto [lo,hi]=std::minmax_element(p.begin(),p.end());
-    r.sbp=*hi;
-    r.dbp=*lo;
-    r.pp=*hi-*lo;
-    r.map=std::accumulate(p.begin(),p.end(),0.)/n;
+    const auto slope=extract(r,p,dt,shoulder_window_s);
     result.waves.reserve(n);
     const double z=rho*speed;
     double sum_p=0, sum_u=0;
-    std::size_t slope=0;
     for (std::size_t i=0; i<n; ++i) {
         auto prev=i?i-1:n-1;
         double dp=p[i]-p[prev], du=u[i]-u[prev];
@@ -131,20 +240,12 @@ Beat analyze_beat(std::span<const double> pressure, std::span<const double> velo
         sum_u+=du*du;
         double df=.5*(dp+z*du), db=.5*(dp-z*du);
         result.waves.push_back({u[i],df,db,dp*du,df*df/z,-db*db/z});
-        double derivative=(p[(i+1)%n]-p[prev])/(2*dt);
-        if (derivative>r.max_dp_dt) {
-            r.max_dp_dt=derivative;
-            slope=i;
-        }
+        if (!std::isfinite(result.waves.back().forward-result.waves.back().backward))
+            throw std::overflow_error("velocity wave overflow");
     }
-    if (!std::isfinite(sum_p+sum_u+r.max_dp_dt) || !std::isfinite(r.map))
-        throw std::overflow_error("pulse calculation overflow");
-    if (r.pp<=1e-13*std::max(std::abs(*lo),std::abs(*hi)) || r.max_dp_dt<=0) {
-        r.morphology="flat_or_unresolved";
-        return result;
-    }
+    if (!std::isfinite(sum_p+sum_u)) throw std::overflow_error("pulse calculation overflow");
+    if (r.morphology=="flat_or_unresolved") return result;
     if (sum_u>0) r.c_sos=std::sqrt(sum_p)/std::sqrt(sum_u)/rho;
-    landmarks(r,p,slope,dt);
     if (r.foot_s) fit_loop(r,p,u,rho,slope);
     return result;
 }

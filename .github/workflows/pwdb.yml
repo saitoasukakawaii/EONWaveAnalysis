@@ -2,7 +2,7 @@ name: PWDB reference
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/pwdb.yml', 'tests/pwdb_reference.py', 'tools/pwdb.py']
+    paths: ['.github/workflows/pwdb.yml', 'tests/pwdb_reference.py', 'tools/pwdb.py', 'tools/pwdb_cohort.py', 'src/batch.cpp', 'src/pulse.cpp']
 permissions:
   contents: read
 jobs:
@@ -47,3 +47,11 @@ jobs:
           key: pwdb-3275625-csv-v1
       - name: Compare exported pulse indices
         run: python3 tests/pwdb_reference.py build/eon-wave build
+      - name: Audit every subject at all 13 pressure sites
+        run: python3 tools/pwdb_cohort.py build/eon-pwdb build build/cohort
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('build/cohort/*') != ''
+        with:
+          name: pwdb-cohort
+          path: build/cohort/
+          retention-days: 30
