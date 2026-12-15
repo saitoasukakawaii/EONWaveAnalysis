@@ -1,0 +1,9 @@
+case,channel,grid_hz,rms_pct
+Stenosis_75%_Ls48,prox_p,100,1.2825658107699172
+Stenosis_75%_Ls48,prox_p,1000,1.2750394997028003
+Stenosis_75%_Ls48,dist_q,100,0.4533395489333885
+Stenosis_75%_Ls48,dist_q,1000,0.4678235388937197
+Stenosis_80%_Ls48,prox_p,100,5.473215303837031
+Stenosis_80%_Ls48,prox_p,1000,5.463106572825712
+Stenosis_80%_Ls48,dist_q,100,3.218099550604282
+Stenosis_80%_Ls48,dist_q,1000,3.201894900730246

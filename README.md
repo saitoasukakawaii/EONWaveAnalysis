@@ -2,6 +2,14 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.10 狭窄与动脉瘤分析
+
+新增 `eon-lesion`，对照近、中、远端波形，计算跨段压降、能流差和频域反射与透射。复算 Jin 与 Alastruey（2021）的 45 组公开波形对照。另用 1D 对称管段和 0D RCR 研究下游返回波的影响。`eon-periodic --resistance explicit` 支持直接指定 Rp、Rd、C。
+
+[复算说明与未对齐项](docs/lesion.md) · [45 组原始指标](validation/jin2021.csv) · [两端口散射验证](validation/jin-scattering.json) · [原始数据和工作流](https://github.com/saitoasukakawaii/EONWaveAnalysis/actions/workflows/jin.yml)
+
+![颈动脉狭窄波形和压降对照、对称管段的反射与透射](validation/jin2021.svg)
+
 ## 0.9 心脏与 55 段动脉的闭环波分析
 
 新增 `eon-heart`。单心房、单心室、双动态瓣膜与 1D 动脉树、28 个 RCR 出口和静脉回流双向耦合。可比较外周阻力和心室收缩力变化对压力容积环、射血、波强与心室功的影响。
