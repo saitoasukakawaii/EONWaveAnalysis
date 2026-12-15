@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.7.0 LANGUAGES CXX)
-add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/periodic.cpp src/transient.cpp)
+project(EONWaveAnalysis VERSION 0.8.0 LANGUAGES CXX)
+add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
 target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
 target_include_directories(WaveAnalysis PUBLIC
@@ -33,6 +33,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_test(NAME single_cycle COMMAND pulse-tests)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME valve_wall COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/valve_wall.py
+                     $<TARGET_FILE:eon-periodic> $<TARGET_FILE:eon-wave>)
             add_test(NAME periodic COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/periodic.py
                      $<TARGET_FILE:eon-periodic> $<TARGET_FILE:eon-wave>)
             add_test(NAME wave_tracking COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tracking.py

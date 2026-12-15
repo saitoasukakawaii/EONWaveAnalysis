@@ -1,4 +1,5 @@
 #include "csv.hpp"
+#include <eonwave/valve.hpp>
 #include <eonwave/alastruey.hpp>
 #include <eonwave/impedance.hpp>
 #include <eonwave/pulse.hpp>
@@ -18,7 +19,7 @@ using namespace eon::wave;
 namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
-    "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
+    "  [--valve REFERENCE_PA] [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
     "  [--distributed TERMINALS_CSV CT POUT_PA]\n"
     "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
@@ -49,7 +50,7 @@ struct Options {
     bool network=false;
     std::vector<RCR> loads;
     double shoulder_window_s=0;
-    Scalar event_fraction;
+    Scalar valve_reference, event_fraction;
     std::vector<Pair> pairs;
     Settings cfg;
     std::optional<Reservoir> rc;
@@ -67,6 +68,7 @@ Options parse(int argc, char** argv) {
         if (key=="--rho") o.cfg.rho=number(next());
         else if (key=="--bins") o.cfg.harmonics=number<unsigned>(next());
         else if (key=="--cycle") o.cycle=number<unsigned>(next());
+        else if (key=="--valve") o.valve_reference=number(next());
         else if (key=="--floor") o.cfg.relative_floor=number(next());
         else if (key=="--timing-bound") o.cfg.timing_bound_s=number(next());
         else if (key=="--smooth") o.cfg.smooth=true;
@@ -729,7 +731,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.7\n\n"
+    out<<"# EONWaveAnalysis 0.8\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";
@@ -794,6 +796,27 @@ void report(const fs::path& dir, const Options& o, const Series& time,
         for (auto& load:o.loads)
             out<<"- "<<load.id<<" RCR, Rp = "<<load.proximal<<" Pa s/m³, Rd = "
                <<load.distal<<" Pa s/m³, C = "<<load.compliance<<" m³/Pa\n";
+    }
+    if (o.valve_reference) {
+        const auto valve=valve_reflection(a,*o.valve_reference,o.cfg.relative_floor);
+        auto table=output(dir/"valve.csv");
+        table<<"t,pf_pa,pb_pa,qf_m3_s,qb_m3_s,rv\n";
+        std::size_t masked=0;
+        for (std::size_t i=0;i<time.size();++i) {
+            const auto& x=valve.samples[i];
+            table<<time[i]<<','<<x.pf<<','<<x.pb<<','<<x.qf<<','<<x.qb<<',';
+            if (x.rv) table<<*x.rv;
+            else ++masked;
+            table<<'\n';
+        }
+        table.close();
+        out<<"## Inlet reflection (Alastruey et al. 2009, Eqs. 26-29)\n\n"
+              "Root must be at the aortic inlet. Real elastic Z0 = "<<a.z
+           <<" Pa s/m^3, pressure datum "<<*o.valve_reference<<" Pa. "
+              "valve.csv uses the synchronized time samples after any requested smoothing. "
+              "Effective Rv = Pf/Pb includes the prescribed drive and can exceed one. "
+              "It depends on the datum and cannot identify leaflet motion or passive energy gain. "
+              "Blank for |Pb| <= "<<valve.incident_floor_pa<<" Pa ("<<masked<<" samples).\n\n";
     }
     if (o.w3) combined_tables(dir,o,tree,combined,a.dt,out);
     if (o.beat) beat_tables(dir,o,tree,beats,out);

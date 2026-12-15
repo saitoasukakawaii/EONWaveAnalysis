@@ -16,14 +16,12 @@ Complex finite(Complex v) {
 struct Half {
     Complex zin, gain;
 };
-Half upstream(double w,double length,double r,double l,double c,Complex load) {
-    if (w==0) {
+Half upstream(double length,double r,const std::optional<Propagation>& wave,Complex load) {
+    if (!wave) {
         const Complex z=finite(load+length*r);
         return {z,finite(load/z)};
     }
-    const Complex jw{0,w};
-    const Complex k=std::sqrt((r+jw*l)*jw*c);
-    const Complex z=k/(jw*c),phase=std::exp(-length*k);
+    const Complex z=wave->zc,phase=std::exp(-length*wave->gamma);
     const Complex g=(load-z)/(load+z),h=g*phase*phase;
     return {finite(z*(1.+h)/(1.-h)),finite(phase*(1.+g)/(1.+h))};
 }
@@ -45,6 +43,14 @@ PeriodicSolution solve_periodic(std::span<const Station> tree,std::span<const RC
         ids.emplace(tree[i].id,i);
         if (i) branch[*tree[i].parent]=true;
     }
+    auto valid_time=[](double t){return t>=0 && std::isfinite(t);};
+    if (!valid_time(model.wall_time_s)) throw std::invalid_argument("invalid wall time");
+    Series tau(n,model.wall_time_s);
+    for (const auto& [id,t]:model.wall_overrides_s) {
+        if (!ids.contains(id) || !ids.at(id) || !valid_time(t))
+            throw std::invalid_argument("invalid wall time or segment "+id);
+        tau[ids.at(id)]=t;
+    }
     for (const auto& load:loads) {
         if (!ids.contains(load.id)) throw std::invalid_argument("unknown RCR terminal");
         auto i=ids.at(load.id);
@@ -62,6 +68,8 @@ PeriodicSolution solve_periodic(std::span<const Station> tree,std::span<const RC
         for (std::size_t j=0;j<count;++j)
             q0+=inflow[j]*std::polar(1./count,-2*pi*h*j/count);
         finite(q0);
+        PeriodicBin bin{hz,{},std::vector<HarmonicField>(n)};
+        auto& f=bin.fields;
         std::vector<Complex> y(n),dist(n);
         std::vector<Half> a(n),b(n);
         for (std::size_t i=n;i-- > 1;) {
@@ -70,13 +78,21 @@ PeriodicSolution solve_periodic(std::span<const Station> tree,std::span<const RC
             const double l=model.rho/v.area_m2,c=1/(l*v.speed_m_s*v.speed_m_s);
             const double r=2*pi*(model.profile+2)*model.viscosity/(v.area_m2*v.area_m2);
             dist[i]=branch[i]?finite(1./y[i]):terminals[i]?terminals[i]->impedance(hz):Complex{*s.load};
-            b[i]=upstream(w,s.length_m/2,r,l,c,dist[i]);
-            a[i]=upstream(w,s.length_m/2,r,l,c,b[i].zin);
+            auto& wave=f[i].propagation;
+            if (h) {
+                // Linearized Voigt wall. The passive branch decays downstream.
+                const Complex jw{0,w};
+                const auto shunt=finite(jw*c/(1.+jw*tau[i]));
+                const auto k=finite(std::sqrt((r+jw*l)*shunt));
+                if (k.real()<0 || !(k.imag()>0)) throw std::overflow_error("invalid propagation constant");
+                wave=Propagation{k,finite(k/shunt),tau[i]};
+            }
+            b[i]=upstream(s.length_m/2,r,wave,dist[i]);
+            a[i]=upstream(s.length_m/2,r,wave,b[i].zin);
             y[*s.parent]+=finite(1./a[i].zin);
         }
         const auto z=finite(1./y.front());
-        PeriodicBin bin{hz,z,std::vector<HarmonicField>(n)};
-        auto& f=bin.fields;
+        bin.inlet_z=z;
         f.front()={finite(z*q0),q0,z*q0,q0};
         for (std::size_t i=1;i<n;++i) {
             auto& x=f[i];

@@ -1,5 +1,6 @@
 #pragma once
 #include <eonwave/impedance.hpp>
+#include <map>
 #include <utility>
 
 namespace eon::wave {
@@ -7,9 +8,16 @@ namespace eon::wave {
 // the zero-length prescribed inflow. Loads and geometry must be in SI.
 struct LinearModel {
     double rho=1060, viscosity=0, profile=9, outflow_pa=0;
+    double wall_time_s=0; // Kelvin-Voigt phi/E, zero for an elastic wall
+    std::map<std::string,double> wall_overrides_s{};
+};
+struct Propagation {
+    Complex gamma, zc; // exp(-gamma x + i omega t), pressure / flow
+    double wall_time_s;
 };
 struct HarmonicField {
     Complex p, q, mid_p, mid_q; // distal and midpoint phasors
+    std::optional<Propagation> propagation{}; // positive frequencies on segments only
 };
 struct PeriodicBin {
     double hz;

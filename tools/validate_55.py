@@ -95,7 +95,22 @@ for name, mode, mu in [("baseline", "total", 0), ("alternative", "distal", 0), (
     subprocess.run([wave, case/"tree.csv", case/"full.csv", dest/"paired", "--rho", "1050",
                     "--matched", case/"matched.csv", "0", "--history", params["tau_s"], "0"], check=True)
     subprocess.run([wave, case/"tree.csv", case/"driven.csv", dest/"distributed", "--rho", "1050",
-                    "--distributed", case/"terminal.csv", params["ct"], "0"], check=True)
+                    "--valve", "0", "--distributed", case/"terminal.csv", params["ct"], "0"], check=True)
+    valve = rows(dest/"distributed"/"valve.csv")
+    rv = values(valve, "rv")
+    root = next(iter(vessels.values()))
+    z0 = 1050*float(root["c_m_s"])/float(root["area_m2"])
+    check(len(rv)==len(driven), "valve output length")
+    for r, a, b in zip(rv, driven, valve):
+        # Reconstruct the incident flow via Eq. 27 and check the pressure boundary (29).
+        p0, q0 = float(a["root_mid_p"]), float(a["root_mid_q"])
+        pb = (p0-z0*q0)/2
+        check(abs(r-(1+q0*z0/pb))<1e-12 and abs(r-(p0/pb-1))<1e-12, "valve ratio")
+        check(abs(float(b["qf_m3_s"])+r*float(b["qb_m3_s"]))<1e-16, "Eq. 28")
+        check((r>1 if q0>1e-15 else r<1 if q0< -1e-15 else abs(r-1)<1e-10), "flow sign")
+    check(min(rv)<1<max(rv) and all(r==1 for r in rv[350:]), "Fig. 7 trend")
+    result["root_valve"] = dict(reference_pa=0, minimum=min(rv), maximum=max(rv),
+                                time_min_s=rv.index(min(rv))/1000, time_max_s=peak(rv))
     arrested = rows(case/"arrest.csv")
     with (dest/"distributed"/"distributed.csv").open() as file:
         w2 = [r for r in csv.DictReader(file) if r["id"] == "root"]

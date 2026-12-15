@@ -2,14 +2,15 @@
 #include "csv.hpp"
 #include <iostream>
 #include <map>
+#include <numbers>
 #include <string_view>
 
 namespace fs=std::filesystem;
 using namespace eon::wave;
 using namespace eon::wave::csv;
 namespace {
-constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal\n"
-    "  [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
+constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal|pure\n"
+    "  [--wall-time S] [--walls FILE.csv] [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
 
 std::vector<Station> geometry(const char* path) {
     Csv csv(path);
@@ -39,19 +40,56 @@ std::vector<Station> geometry(const char* path) {
     return tree;
 }
 
-std::vector<RCR> terminals(const char* path,const std::vector<Station>& tree,bool total,double rho) {
+std::vector<RCR> terminals(const char* path,std::vector<Station>& tree,const std::string& mode,double rho) {
     Csv csv(path);
-    if (csv.header!=Row{"id","r_pa_s_m3","c_m3_pa"}) throw std::invalid_argument("invalid load header");
+    Row header{"id","r_pa_s_m3"};
+    if (mode!="pure") header.push_back("c_m3_pa");
+    if (csv.header!=header) throw std::invalid_argument("invalid load header");
     std::vector<RCR> loads;
     Row row;
     while (csv.read(row)) {
         auto it=std::find_if(tree.begin(),tree.end(),[&](const auto& s){return s.id==row[0];});
         if (it==tree.end()) throw std::invalid_argument("unknown load id");
+        if (mode=="pure") {
+            if (it->load) throw std::invalid_argument("duplicate terminal");
+            it->load=number(row[1]);
+            continue;
+        }
         const double z=it->vessel.impedance(rho);
-        const double rd=number(row[1])-(total?z:0);
+        const double rd=number(row[1])-(mode=="total"?z:0);
         loads.push_back({row[0],z,rd,number(row[2])});
     }
     return loads;
+}
+
+void walls(const char* path,LinearModel& model) {
+    Csv csv(path);
+    if (csv.header!=Row{"id","wall_time_s"}) throw std::invalid_argument("invalid wall header");
+    Row row;
+    while (csv.read(row))
+        if (!model.wall_overrides_s.emplace(row[0],number(row[1])).second)
+            throw std::invalid_argument("duplicate wall segment");
+}
+
+void propagation(const fs::path& dir,const PeriodicSolution& sol,const std::vector<Station>& tree) {
+    auto out=output(dir/"propagation.csv");
+    out<<"hz,id,wall_time_s,alpha_np_m,beta_rad_m,phase_speed_m_s,gain,phase_rad,phase_vs_elastic_rad,"
+         "zc_re,zc_im,pf_mid_re,pf_mid_im,pb_mid_re,pb_mid_im\n";
+    for (const auto& bin:sol.bins) for (std::size_t i=1;i<tree.size();++i) {
+        const auto& field=bin.fields[i];
+        if (!field.propagation) continue;
+        const auto& [k,z,tau]=*field.propagation;
+        const auto& s=tree[i];
+        const auto w=2*std::numbers::pi*bin.hz;
+        const auto phase=-k.imag()*s.length_m;
+        const auto zq=z*field.mid_q;
+        out<<bin.hz<<','<<s.id<<','<<tau<<','<<k.real()<<','<<k.imag()<<','<<w/k.imag()
+           <<','<<std::exp(-k.real()*s.length_m)<<','<<phase<<','<<phase+w*s.length_m/s.vessel.speed_m_s;
+        for (Complex v:{z,.5*(field.mid_p+zq),.5*(field.mid_p-zq)})
+            out<<','<<v.real()<<','<<v.imag();
+        out<<'\n';
+    }
+    out.close();
 }
 
 void topology(const fs::path& dir,const std::vector<Station>& tree) {
@@ -61,14 +99,16 @@ void topology(const fs::path& dir,const std::vector<Station>& tree) {
     t<<"id,parent,length_m,area_m2,c_m_s,c_source,load_pa_s_m3\n";
     for (std::size_t i=0;i<tree.size();++i) {
         auto& s=tree[i];
-        auto write=[&](std::string id,std::string parent) {
+        auto write=[&](std::string id,std::string parent,Scalar load={}) {
             t<<id<<','<<parent<<','<<s.length_m/2<<','<<s.vessel.area_m2<<','
-             <<s.vessel.speed_m_s<<','<<s.vessel.speed_source<<",\n";
+             <<s.vessel.speed_m_s<<','<<s.vessel.speed_source<<',';
+            if (load) t<<*load;
+            t<<'\n';
         };
         if (!i) write("root","");
         else {
             write("m"+s.id,*s.parent?"d"+tree[*s.parent].id:"root");
-            write("d"+s.id,"m"+s.id);
+            write("d"+s.id,"m"+s.id,s.load);
         }
     }
     t.close();
@@ -169,6 +209,8 @@ int main(int argc,char** argv) try {
         std::string arg=argv[i];
         if (i+1==argc) throw std::invalid_argument("missing option value");
         if (arg=="--rho") model.rho=number(argv[i+1]);
+        else if (arg=="--wall-time") model.wall_time_s=number(argv[i+1]);
+        else if (arg=="--walls") walls(argv[i+1],model);
         else if (arg=="--mu") model.viscosity=number(argv[i+1]);
         else if (arg=="--profile") model.profile=number(argv[i+1]);
         else if (arg=="--pout") model.outflow_pa=number(argv[i+1]);
@@ -178,12 +220,12 @@ int main(int argc,char** argv) try {
         else if (arg=="--resistance") mode=argv[i+1];
         else throw std::invalid_argument("unknown option "+arg);
     }
-    if (mode!="total" && mode!="distal")
-        throw std::invalid_argument("specify --resistance total or distal");
+    if (mode!="total" && mode!="distal" && mode!="pure")
+        throw std::invalid_argument("specify --resistance total, distal or pure");
     fs::path dir=argv[4];
     if (fs::exists(dir)) throw std::runtime_error("output directory exists");
     auto tree=geometry(argv[1]);
-    auto loads=terminals(argv[2],tree,mode=="total",model.rho);
+    auto loads=terminals(argv[2],tree,mode,model.rho);
     Csv input(argv[3]);
     if (input.header!=Row{"t","q_m3_s"}) throw std::invalid_argument("expected t,q_m3_s");
     Series times,q;
@@ -198,12 +240,22 @@ int main(int argc,char** argv) try {
         if (std::abs(times[i]-times[i-1]-dt)>1.e-6*dt) throw std::invalid_argument("nonuniform cycle");
     if (!steps || (beats && (model.viscosity!=0 || q.front()!=0)))
         throw std::invalid_argument("transient replay needs positive substeps, zero viscosity and zero initial flow");
+    if (beats && (mode=="pure" || model.wall_time_s!=0 ||
+                  std::any_of(model.wall_overrides_s.begin(),model.wall_overrides_s.end(),
+                              [](const auto& a){return a.second!=0;})))
+        throw std::invalid_argument("transient replay requires elastic walls and RCR loads");
     const auto full=solve_periodic(tree,loads,q,dt,bins,model);
     auto control=tree;
     double y=0,cc=0,cp=0;
+    auto outlets=loads.size();
     for (auto& s:control) {
         const double z=s.vessel.impedance(model.rho);
         cc+=s.length_m/(z*s.vessel.speed_m_s);
+        if (s.load) {
+            y+=1/s.load.value();
+            s.load=z;
+            ++outlets;
+        }
         for (auto& a:loads) if (a.id==s.id) {
             s.load=z;
             y+=1/(a.proximal+a.distal);
@@ -227,6 +279,7 @@ int main(int argc,char** argv) try {
         spectrum<<'\n';
     }
     spectrum.close();
+    propagation(dir,full,tree);
     auto params=output(dir/"parameters.csv");
     params<<"rho,mu,profile,pout_pa,mode,fs_hz,bins,mean_q_m3_s,mean_root_pa,rt,cc,cp,ct,tau_s,cycles,substeps\n"
           <<model.rho<<','<<model.viscosity<<','<<model.profile<<','<<model.outflow_pa<<','<<mode
@@ -237,17 +290,29 @@ int main(int argc,char** argv) try {
     rcr<<"id,rp,rd,c\n";
     for (auto& a:loads) rcr<<"d"<<a.id<<','<<a.proximal<<','<<a.distal<<','<<a.compliance<<'\n';
     rcr.close();
+    if (mode=="pure") {
+        auto resistors=output(dir/"resistors.csv");
+        resistors<<"id,r_pa_s_m3\n";
+        for (const auto& s:tree) if (s.load) resistors<<"d"<<s.id<<','<<*s.load<<'\n';
+        resistors.close();
+    }
     auto report=output(dir/"report.md");
     report<<"# Periodic linear arterial network\n\n"
           <<"Prescribed inlet flow, real Zc at every RCR proximal port. Terminal R means "
-          <<mode<<" resistance. See rcr.csv for the derived parameters and tree.csv for "
-            "the reference areas and speed sources. Uniform elastic vessels, continuous "
+          <<mode<<" resistance. See "<<(mode=="pure"?"resistors.csv":"rcr.csv")
+          <<" for the loads and tree.csv for "
+            "the reference areas and speed sources. Piecewise uniform tubes, continuous "
             "junction pressure and conserved flow. No local junction losses.\n\n"
           <<"Density "<<model.rho<<" kg/m^3, dynamic viscosity "<<model.viscosity
           <<" Pa s, profile exponent "<<model.profile<<", downstream pressure "
           <<model.outflow_pa<<" Pa. The control replaces each terminal by a pure Zc "
-            "resistor. With viscosity this does not absorb every frequency exactly. "
+            "resistor. With fluid or wall losses this does not absorb every frequency exactly. "
             "RT, CT and tau in parameters.csv use the inviscid reduction.\n\n"
+          <<"Kelvin-Voigt wall time (phi/E) "<<model.wall_time_s<<" s by default, "
+          <<model.wall_overrides_s.size()<<" overrides. propagation.csv gives positive-frequency "
+            "complex Zc and midpoint pressure waves. Gain and unwrapped phase refer to one "
+            "forward traversal. Phase residual is relative to the lossless elastic tube. "
+            "tree.csv retains elastic speeds for reference.\n\n"
           <<"Half-open period "<<times.size()*dt<<" s, "<<1/dt<<" Hz. Rectangular DFT "
             "retains DC and "<<bins<<" positive harmonics. No added phase on retained "
             "harmonics. Truncation can cause ringing. No acquisition timing bound supplied.\n";
@@ -257,7 +322,7 @@ int main(int argc,char** argv) try {
                       "Fractional delays introduce numerical attenuation and phase errors. "
                       "Convergence must be assessed from startup.csv.\n";
     report.close();
-    std::cout<<"Solved "<<tree.size()-1<<" segments, "<<loads.size()<<" outlets, "<<bins<<" harmonics\n";
+    std::cout<<"Solved "<<tree.size()-1<<" segments, "<<outlets<<" outlets, "<<bins<<" harmonics\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr<<"eon-periodic: "<<e.what()<<'\n';

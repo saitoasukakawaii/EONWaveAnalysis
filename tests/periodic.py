@@ -89,6 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(rows(dest/"combined"/"history.csv")) == 2*n
     run("sampling", *args, "--cycles", "1", "--substeps", "0", error="substeps")
     run("viscous", *args, "--mu", ".004", "--cycles", "1", error="zero viscosity")
+    run("wall", *args, "--wall-time", ".0025", "--cycles", "1", error="elastic walls")
     run("nyquist", *args, "--bins", "64", error="harmonics")
     run("mode", error="resistance")
     run("backwards", *args, "--mu", "-.004", error="invalid periodic")
