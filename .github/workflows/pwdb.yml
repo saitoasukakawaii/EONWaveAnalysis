@@ -15,11 +15,21 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build build --parallel 2
+      - uses: actions/cache/restore@v4
+        id: inputs
+        with:
+          path: |
+            build/PWs_csv.zip
+            build/pwdb_onset_times.csv
+            build/pwdb_pw_indices.csv
+          key: pwdb-3275625-csv-v1
       - name: Fetch verified public PWDB v0.2.0 inputs
         working-directory: build
         run: |
           for file in pwdb_onset_times.csv pwdb_pw_indices.csv PWs_csv.zip; do
-            curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            if test -s "$file"; then continue; fi
+            echo "Downloading $file"
+            curl --fail --silent --show-error --location --retry 2 --max-time 480 \
               "https://zenodo.org/records/3275625/files/${file}?download=1" --output "$file"
           done
           md5sum --check <<'SUMS'
@@ -27,5 +37,13 @@ jobs:
           87946898d39d5a6d894901ad39f6b546  pwdb_pw_indices.csv
           81067f96d6078bbbb5cd9fce5d73f5bd  PWs_csv.zip
           SUMS
+      - uses: actions/cache/save@v4
+        if: steps.inputs.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/PWs_csv.zip
+            build/pwdb_onset_times.csv
+            build/pwdb_pw_indices.csv
+          key: pwdb-3275625-csv-v1
       - name: Compare exported pulse indices
         run: python3 tests/pwdb_reference.py build/eon-wave build

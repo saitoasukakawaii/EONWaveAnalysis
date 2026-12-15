@@ -2,6 +2,7 @@
 import argparse
 import csv
 import io
+import json
 import math
 from pathlib import Path
 import re
@@ -36,7 +37,18 @@ def wave(stream, subject):
     return x
 
 
-def convert(archive, subject, sites, output, onsets=None):
+def periodic_resample(x, count):
+    """Periodic linear interpolation at phases i/count."""
+    if len(x) == count:
+        return x
+    result = []
+    for i in range(count):
+        j, remainder = divmod(i*len(x), count)
+        result.append(x[j]+(x[(j+1) % len(x)]-x[j])*(remainder/count))
+    return result
+
+
+def convert(archive, subject, sites, output, onsets=None, resample_sites=False):
     if not sites or len(set(sites)) != len(sites) or any(
             not re.fullmatch("[A-Za-z0-9_]+", site) for site in sites):
         raise ValueError("expected unique PWDB site names")
@@ -48,11 +60,15 @@ def convert(archive, subject, sites, output, onsets=None):
             names, values = subject_row(f, subject)
             offsets = dict(zip(names, values))
     signals = {}
+    record = {"subject": subject, "fs_hz": FS, "reference_site": sites[0],
+              "pressure_pa_per_mmhg": PA_PER_MMHG, "sites": {}}
     count = None
     with ZipFile(archive) as z:
         members = z.namelist()
         for site in sites:
             series = {}
+            shifts = {}
+            local_n = None
             for channel in "PUA":
                 name = f"PWs_{site}_{channel}.csv"
                 matches = [m for m in members if Path(m).name == name]
@@ -62,26 +78,42 @@ def convert(archive, subject, sites, output, onsets=None):
                     x = wave(f, subject)
                 if count is None:
                     count = len(x)
-                if len(x) != count:
-                    raise ValueError("cycle lengths differ, cannot assume a common period")
-                # Restore original common time origin, without interpolation.
+                if local_n is None:
+                    local_n = len(x)
+                if len(x) != local_n:
+                    raise ValueError(f"{site}: unequal P/U/A lengths {local_n} and {len(x)}")
+                if local_n != count and not resample_sites:
+                    raise ValueError(f"{site}: {local_n} vs {count} samples. Check periods before --resample-sites")
+                x = periodic_resample(x, count)
+                # Onsets are physical seconds, applied on the common grid.
                 if onsets:
                     offset = float(offsets[f"{site}_{channel}"]) * FS
                     if not math.isfinite(offset) or not 0 <= offset < count or abs(offset-round(offset)) > .01:
                         raise ValueError("invalid onset or onset off the sampling grid")
                     shift = round(offset)
+                    shifts[channel] = shift
                     x = x[-shift:] + x[:-shift]
                 series[channel] = x
             if min(series["A"]) <= 0:
                 raise ValueError("nonpositive PWDB area")
+            record["sites"][site] = {
+                "original_samples": local_n, "output_samples": count,
+                "phase_interpolation": "periodic_linear" if local_n != count else "none",
+                "onset_shift_samples": shifts,
+            }
             signals[site+"_mid_p"] = [p * PA_PER_MMHG for p in series["P"]]
             signals[site+"_mid_q"] = [u*a for u, a in zip(series["U"], series["A"])]
             signals[site+"_mid_area"] = series["A"]
+    metadata = Path(str(output)+".json")
+    if metadata.exists():
+        raise FileExistsError(metadata)
     with open(output, "x", newline="", encoding="utf8") as f:
         rows = csv.writer(f, lineterminator="\n")
         rows.writerow(["cycle", "t", *signals])
         for i, values in enumerate(zip(*signals.values())):
             rows.writerow([1, i/FS, *values])
+    with metadata.open("x", encoding="utf8") as f:
+        json.dump(record, f, indent=2, allow_nan=False)
     return count
 
 
@@ -92,6 +124,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("sites", nargs="+")
     parser.add_argument("--onsets", type=Path, help="pwdb_onset_times.csv")
+    parser.add_argument("--resample-sites", action="store_true",
+                        help="map unequal site cycles to the first site's phases before applying onsets")
     args = parser.parse_args()
     try:
         n = convert(**vars(args))
