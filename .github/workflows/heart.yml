@@ -1,0 +1,30 @@
+name: Closed heart
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/heart*.cpp'
+      - 'include/eonwave/heart.hpp'
+      - 'src/transient.cpp'
+      - 'include/eonwave/transient.hpp'
+      - 'src/arterial_csv.hpp'
+      - 'examples/aramburu2024/**'
+      - 'examples/alastruey2009/*.csv'
+      - 'tools/validate_heart.py'
+      - '.github/workflows/heart.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+      - run: cmake --build build --target eon-heart eon-wave -j2
+      - run: python3 tools/validate_heart.py build/eon-heart build/eon-wave results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heart-55
+          path: results
+          retention-days: 14

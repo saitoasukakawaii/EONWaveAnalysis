@@ -9,6 +9,7 @@ on:
       - 'include/eonwave/valve.hpp'
       - 'tools/validate_37.py'
       - 'src/cycle.cpp'
+      - 'src/arterial_csv.hpp'
       - 'src/periodic.cpp'
       - 'src/transient.cpp'
       - 'include/eonwave/periodic.hpp'
