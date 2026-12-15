@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # Exercise the external reference runner including its native-period path
     # without downloading the database in routine CI.
-    subjects = [1+729*k for k in range(6)]
+    subjects = [1+729*k for k in range(6)] + [4374]
     with zipfile.ZipFile(archive, "w") as z:
         for site, length in zip(sites, (500, 498)):
             for channel in ("P", "U", "A"):
@@ -126,5 +126,6 @@ with tempfile.TemporaryDirectory() as d:
         f"{sid},0,0,0,.05,.05,.05\n" for sid in subjects))
     fields = [site+"_"+label for site in sites for label in ("SBP_V","DBP_V","MBP","PP")]
     (root/"pwdb_pw_indices.csv").write_text("Subject Number, Age, "+", ".join(fields)+"\n"+
-        "".join(f"{sid},25,100,80,90,20,100,80,90,20\n" for sid in subjects))
+        "".join(f"{sid},{age},100,80,90,20,100,80,90,20\n"
+                for sid, age in zip(subjects, [25, 25, 35, 45, 55, 65, 75])))
     invoke(sys.executable, Path(__file__).with_name("pwdb_reference.py"), exe, root)

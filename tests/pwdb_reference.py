@@ -1,4 +1,4 @@
-"""Replay two pressure sites from each of six subject strata in PWDB v0.2.0."""
+"""Replay two pressure sites across all six age groups in PWDB v0.2.0."""
 import csv
 import math
 from pathlib import Path
@@ -16,13 +16,15 @@ with tempfile.TemporaryDirectory() as folder:
     tree = root / "tree.csv"
     with (database / "pwdb_pw_indices.csv").open(encoding="utf-8-sig") as stream:
         reference = csv.DictReader(stream, skipinitialspace=True)
-        selected = {1+729*k for k in range(6)}
+        selected = {1, 730, 1459, 2188, 2917, 3646, 4374}
+        ages = set()
         errors = []
         for row in reference:
             subject = int(row["Subject Number"])
             if subject not in selected:
                 continue
             selected.remove(subject)
+            ages.add(int(row["Age"]))
             lengths = {}
             for site in sites:
                 # Preserve each original native period for the reference check.
@@ -56,4 +58,6 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run([exe, tree, combined, root / f"pair-{subject}", "--beat"], check=True)
         if selected:
             raise ValueError(f"missing subjects {selected}")
+        if ages != {25, 35, 45, 55, 65, 75}:
+            raise ValueError(f"unexpected age coverage: {sorted(ages)}")
         print(f"PWDB comparisons={len(errors)} max_abs_error_mmHg={max(errors):.8g}")
