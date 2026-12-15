@@ -2,7 +2,7 @@ name: Native replay
 on:
   workflow_dispatch:
   push:
-    paths: ['src/main.cpp', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
+    paths: ['src/main.cpp', 'src/tracking.cpp', 'src/track.cpp', 'src/csv.hpp', 'include/eonwave/tracking.hpp', 'examples/alastruey2009/**', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
 permissions:
   contents: read
 jobs:
@@ -25,11 +25,12 @@ jobs:
           path: build-0d
       - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libeigen3-dev libmuparser-dev libfftw3-dev gfortran
       - run: cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
-      - run: cmake --build build-native --target eon-wave-replay -j2
+      - run: cmake --build build-native --target eon-wave-replay eon-wave-arteries -j2
       - run: build-native/eon-wave-replay results
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-      - run: cmake --build build --target eon-wave -j2
+      - run: cmake --build build --target eon-wave eon-track -j2
       - run: python3 native/check.py build/eon-wave results
+      - run: python3 native/compare.py build-native/eon-wave-arteries build/eon-track results
       - uses: actions/upload-artifact@v4
         with:
           name: native-replay

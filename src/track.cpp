@@ -1,0 +1,130 @@
+#include <eonwave/tracking.hpp>
+#include "csv.hpp"
+#include <iostream>
+#include <string_view>
+
+namespace fs=std::filesystem;
+using namespace eon::wave;
+using namespace eon::wave::csv;
+namespace {
+constexpr auto usage=
+    "eon-track graph.csv SOURCE_EDGE PROBE_EDGE FRACTION HORIZON_S NEW_DIR\n"
+    "  [--rho DENSITY] [--floor REL] [--limit N] [--via NODE] [--paths] [--drive incident.csv]\n";
+
+std::vector<TrackEdge> graph(const char* path) {
+    Csv csv(path);
+    if (csv.header!=Row{"id","from","to","length_m","area_m2","c_m_s","c_source","r_from","r_to"})
+        throw std::invalid_argument("invalid tracking header");
+    std::vector<TrackEdge> edges;
+    Row r;
+    auto reflection=[](const std::string& s)->Scalar {
+        if (s.empty()) return {};
+        return number(s);
+    };
+    while (csv.read(r)) {
+        for (int i:{0,1,2,6})
+            if (r[i].find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=std::string::npos)
+                throw std::invalid_argument("invalid label");
+        edges.push_back({r[0],r[1],r[2],number(r[3]),{number(r[4]),number(r[5]),r[6]},
+                         reflection(r[7]),reflection(r[8])});
+    }
+    return edges;
+}
+
+struct Drive { Series times,p; double dt; };
+Drive read_drive(const char* path,double horizon) {
+    Csv csv(path);
+    if (csv.header!=Row{"t","pf_pa"}) throw std::invalid_argument("expected t,pf_pa");
+    Drive d{};
+    Row r;
+    while (csv.read(r)) {
+        d.times.push_back(number(r[0]));
+        d.p.push_back(number(r[1]));
+    }
+    if (d.p.size()<2) throw std::invalid_argument("short drive");
+    d.dt=(d.times.back()-d.times.front())/(d.times.size()-1);
+    if (!(d.dt>0 && d.times.back()-d.times.front()<=horizon))
+        throw std::invalid_argument("invalid drive duration or short horizon");
+    for (std::size_t i=1;i<d.p.size();++i)
+        if (std::abs(d.times[i]-d.times[i-1]-d.dt)>d.dt*1.e-6)
+            throw std::invalid_argument("nonuniform drive");
+    return d;
+}
+}
+
+int main(int argc,char** argv) try {
+    if (argc==2 && std::string_view(argv[1])=="--help") { std::cout<<usage; return 0; }
+    if (argc<7) { std::cerr<<usage; return 2; }
+    auto edges=graph(argv[1]);
+    TrackSettings o;
+    o.source=argv[2]; o.probe=argv[3]; o.fraction=number(argv[4]); o.horizon_s=number(argv[5]);
+    const fs::path dir=argv[6];
+    bool paths=false;
+    const char* drive=nullptr;
+    for (int i=7;i<argc;++i) {
+        std::string arg=argv[i];
+        if (arg=="--paths") { paths=true; continue; }
+        if (++i>=argc) throw std::invalid_argument("missing option value");
+        if (arg=="--via") o.via=argv[i];
+        else if (arg=="--floor") o.floor=number(argv[i]);
+        else if (arg=="--limit") o.max_paths=number<std::size_t>(argv[i]);
+        else if (arg=="--rho") o.rho=number(argv[i]);
+        else if (arg=="--drive") drive=argv[i];
+        else throw std::invalid_argument("unknown option "+arg);
+    }
+    if (fs::exists(dir)) throw std::runtime_error("output directory exists");
+    Drive input{};
+    if (drive) input=read_drive(drive,o.horizon_s);
+    auto result=trace_waves(edges,o,paths);
+    Reconstructed y;
+    if (drive) y=convolve(result,input.p,input.dt);
+    if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
+    auto impulse=output(dir/"impulse.csv");
+    impulse<<"delay_s,n_forward,n_backward,pf_gain,pb_gain,p_gain,q_per_pa_m3_s,n_via,via_pf_gain,via_pb_gain\n";
+    for (auto& a:result.arrivals)
+        impulse<<a.delay_s<<','<<a.forward_count<<','<<a.backward_count<<','<<a.forward<<','
+               <<a.backward<<','<<a.forward+a.backward<<','<<(a.forward-a.backward)/result.probe_z
+               <<','<<a.via_count<<','<<a.via_forward<<','<<a.via_backward<<'\n';
+    impulse.close();
+    if (paths) {
+        auto path=output(dir/"paths.csv");
+        path<<"delay_s,direction,p_gain,via,edges\n";
+        for (const auto& p:result.paths) {
+            path<<p.delay_s<<','<<(p.forward?"forward":"backward")<<','<<p.gain<<','<<p.via<<',';
+            for (auto i:p.edges) path<<(i>0?">":"<")<<edges[std::abs(i)-1].id;
+            path<<'\n';
+        }
+        path.close();
+    }
+    if (drive) {
+        auto signal=output(dir/"response.csv");
+        signal<<"t,incident_pa,pf_pa,pb_pa,p_pa,q_m3_s,via_pa\n";
+        for (std::size_t i=0;i<input.p.size();++i)
+            signal<<input.times[i]<<','<<input.p[i]<<','<<y.pf[i]<<','<<y.pb[i]<<','
+                  <<y.pf[i]+y.pb[i]<<','<<y.q[i]<<','<<y.via_p[i]<<'\n';
+        signal.close();
+    }
+    auto report=output(dir/"report.md");
+    report<<"# Wave tracking\n\nAlastruey et al. (2009), doi:10.1007/s10665-009-9275-1. "
+          <<"Linear, lossless, uniform vessels with real endpoint reflection coefficients. "
+          <<"Input is forward pressure at the start of edge "<<o.source<<". Probe at "<<o.fraction
+          <<" of edge "<<o.probe<<". Density "<<o.rho<<" kg/m^3, probe Zc "<<result.probe_z<<" Pa s/m^3.\n\n"
+          <<"Horizon "<<o.horizon_s<<" s, absolute gain threshold "<<o.floor<<", path limit "<<o.max_paths
+          <<". Launched "<<result.launched<<", pruned "<<result.pruned<<", maximum depth "<<result.depth
+          <<". Arrivals grouped to 1 ps. Cancellation and subsequent amplification mean the path "
+            "threshold does not bound total error. Flow is positive along the probe edge.\n\n";
+    if (o.via) report<<"Via node "<<*o.via<<" records paths visiting that node before crossing. "
+                        "A path can visit several sites. These contributions overlap.\n\n";
+    if (drive) report<<"Drive "<<1/input.dt<<" Hz, zero prehistory, no filter. Fractional delays use "
+                       "linear interpolation, with frequency-dependent gain and phase error. "
+                       "Input timing uncertainty unknown.\n\n";
+    report<<"| Edge | Length (m) | Area (m^2) | Speed (m/s) | Source |\n|---|---:|---:|---:|---|\n";
+    for (auto& e:edges) report<<"| "<<e.id<<" | "<<e.length_m<<" | "<<e.vessel.area_m2<<" | "
+        <<e.vessel.speed_m_s<<" | "<<e.vessel.speed_source<<" |\n";
+    report.close();
+    std::cout<<"Launched "<<result.launched<<" paths, "<<result.arrivals.size()<<" arrival times\n";
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr<<"eon-track: "<<e.what()<<'\n';
+    return 1;
+}
