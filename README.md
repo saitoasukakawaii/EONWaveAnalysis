@@ -2,6 +2,14 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.11 狭窄与心脏、动脉波的双向耦合
+
+`eon-heart --stenoses` 将有符号非线性压降接入 0D 心脏和 1D 分叉节点。可同时分析多处狭窄、反流、局部耗散及上下游波形。`eon-lesion --stenosis` 用给定近端流量估算压降。采用 Jin 与 Alastruey（2021）的经验系数，集总近似在 11 组公开颈动脉算例中均低估平均压降。
+
+[模型、命令与误差](docs/stenosis.md) · [参数样例](examples/jin2021/stenoses.csv) · [11 组公开对照](validation/stenosis-drive.csv) · [55 段闭环与步长检查](validation/stenosis-loop.csv)
+
+![颈动脉压降对照、局部反射系数与母支后向波强](validation/stenosis.svg)
+
 ## 0.10 狭窄与动脉瘤分析
 
 新增 `eon-lesion`，对照近、中、远端波形，计算跨段压降、能流差和频域反射与透射。复算 Jin 与 Alastruey（2021）的 45 组公开波形对照。另用 1D 对称管段和 0D RCR 研究下游返回波的影响。`eon-periodic --resistance explicit` 支持直接指定 Rp、Rd、C。
