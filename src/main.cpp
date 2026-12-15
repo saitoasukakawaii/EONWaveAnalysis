@@ -18,6 +18,7 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
+    "  [--distributed TERMINALS_CSV CT POUT_PA]\n"
     "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
     "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
@@ -38,6 +39,9 @@ using Beats = std::vector<BeatData>;
 struct Options {
     bool beat=false, w3=false;
     std::optional<History> history;
+    struct TerminalFile { std::string path; double ct,pout; };
+    std::optional<TerminalFile> distributed;
+    Series w2;
     std::optional<std::string> matched;
     double reference=0;
     std::map<std::string,double> arrivals;
@@ -78,6 +82,8 @@ Options parse(int argc, char** argv) {
         else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
+        else if (key=="--distributed")
+            o.distributed=Options::TerminalFile{next(),number(next()),number(next())};
         else if (key=="--history") o.history=History{number(next()),number(next())};
         else if (key=="--w3") o.w3=true;
         else if (key=="--matched") {
@@ -98,7 +104,9 @@ Options parse(int argc, char** argv) {
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
-    if (o.history || o.matched) o.w3=true;
+    if (o.distributed && (o.history || o.cfg.smooth))
+        throw std::invalid_argument("--distributed excludes --history and periodic smoothing");
+    if (o.history || o.matched || o.distributed) o.w3=true;
     if (o.w3) o.beat=true;
     if (!o.w3 && !o.arrivals.empty()) throw std::invalid_argument("--arrival needs W3 analysis");
     if (o.event_fraction && (!o.beat || *o.event_fraction<=0 || *o.event_fraction>1))
@@ -605,6 +613,39 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
     pu.close();
 }
 
+void load_terminals(Options& o,const Series& time,const Analysis& inlet,
+                    const std::vector<Station>& tree) {
+    const auto& spec=*o.distributed;
+    Csv file(spec.path.c_str());
+    if (file.header!=Row{"t","id","rp","rd","c","q","zero_q","zero_next_q"})
+        throw std::invalid_argument("invalid terminal CSV header");
+    std::vector<bool> leaf(tree.size(),true);
+    for (const auto& s:tree) if (s.parent) leaf[*s.parent]=false;
+    Indices ids;
+    for (std::size_t j=0;j<tree.size();++j) if (leaf[j]) ids.emplace(tree[j].id,ids.size());
+    std::vector<TerminalTrace> traces(ids.size());
+    Row row;
+    while (file.read(row)) {
+        if (!ids.contains(row[1])) throw std::invalid_argument("unknown terminal "+row[1]);
+        auto& x=traces[ids.at(row[1])];
+        const auto i=x.q.size();
+        if (i>=time.size() || time[i]!=number(row[0]))
+            throw std::invalid_argument("terminal flow time mismatch");
+        const double rp=number(row[2]),rd=number(row[3]),c=number(row[4]);
+        if (!i) x={rp,rd,c,{},Series(2*time.size())};
+        if (x.rp!=rp || x.rd!=rd || x.compliance!=c)
+            throw std::invalid_argument("time-dependent terminal parameters");
+        x.q.push_back(number(row[5]));
+        x.stopped[i]=number(row[6]);
+        x.stopped[i+time.size()]=number(row[7]);
+    }
+    for (const auto& x:traces) if (x.q.size()!=time.size())
+        throw std::invalid_argument("incomplete terminal flows");
+    auto result=distributed_reservoir(inlet,spec.ct,spec.pout,traces);
+    o.history=std::move(result.history);
+    o.w2=std::move(result.reservoir_pa);
+}
+
 using CombinedData = std::vector<std::optional<Combined>>;
 
 CombinedData combine(const Options& o,const std::vector<Station>& tree,
@@ -660,10 +701,28 @@ void combined_tables(const fs::path& dir,const Options& o,const std::vector<Stat
         h<<"id,phase_s,history_pa,previous_pa,older_pa,cycle_pa,history_q_m3_s,cycle_q_m3_s,"
            "di_W_m2,dif_W_m2,dib_W_m2,cycle_di_W_m2,cycle_dif_W_m2,cycle_dib_W_m2,"
            "cycle_wi_W_m2_s2\n";
-        report<<"History uses a zero-inflow monoexponential approximation with tau = "
+        if (o.distributed) {
+            auto w2=output(dir/"distributed.csv");
+            w2<<"id,phase_s,reservoir_pa,excess_pa,history_pa,history_next_pa\n";
+            const auto& stopped=o.history->continuation_pa;
+            for (std::size_t i=0;i<data.size();++i) if (data[i]) {
+                for (std::size_t k=0;k<o.w2.size();++k) {
+                    const auto& a=data[i]->history[k];
+                    w2<<tree[i].id<<','<<k*dt<<','<<o.w2[k]<<','<<a.cycle+a.pressure-o.w2[k]
+                      <<','<<stopped[k]<<','<<stopped[k+o.w2.size()]<<'\n';
+                }
+            }
+            w2.close();
+            report<<"Distributed W2 and zero-inflow history (Eqs. 10, 11, 15, 16). "
+                    "Terminal RCR terms use piecewise-linear outflows with two stopped beats. "
+                    "Check the stopped run starts from the same state. Neglects flow inertia, "
+                    "viscosity and nonlinearities in the pressure reduction. CT = "
+                  <<o.distributed->ct<<" m³/Pa, RT = "<<o.history->tau_s/o.distributed->ct
+                  <<" Pa s/m³. ";
+        } else report<<"Monoexponential zero-inflow history. Terminal RCR flow derivative terms are omitted. ";
+        report<<"History tau = "
               <<o.history->tau_s<<" s and Pout = "<<o.history->outflow_pa
-              <<" Pa. P(0) is the prepared inlet pressure. Terminal RCR flow derivative terms "
-                "are omitted. Previous and older exclude Pout and assume repeated cycles. "
+              <<" Pa. P(0) is the prepared inlet pressure. Previous and older exclude Pout and assume repeated cycles. "
                 "Historical velocity is zero at the inlet and Qhis/Aref downstream (Eq. 17).\n\n";
     }
     if (o.matched) {
@@ -802,6 +861,7 @@ int main(int argc, char** argv) {
         Series time;
         Beats beats(tree.size());
         auto results=calculate(argv[2],tree,opts,time,beats);
+        if (opts.distributed) load_terminals(opts,time,*results.front(),tree);
         auto combined=combine(opts,tree,net,results,time,beats);
         std::vector<NetworkBin> bins;
         if (opts.network) {

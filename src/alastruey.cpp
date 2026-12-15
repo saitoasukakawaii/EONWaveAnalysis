@@ -25,8 +25,65 @@ double delayed(const std::vector<Sample>& x,std::size_t i,double lag) {
 }
 } // namespace
 
+Distributed distributed_reservoir(const Analysis& inlet,double ct,double pout,
+                                  std::span<const TerminalTrace> terminals) {
+    const auto n=inlet.samples.size();
+    if (n<3 || !(ct>0 && inlet.dt>0) || terminals.empty())
+        throw std::invalid_argument("invalid distributed reservoir inputs");
+    finite(ct);
+    finite(pout);
+    double dp=0,q=0;
+    for (const auto& s:inlet.samples) {
+        dp+=s.p-pout;
+        q+=s.q;
+    }
+    finite(dp);
+    finite(q);
+    if (dp<=0 || q<=0) throw std::invalid_argument("need positive mean driving pressure and inflow");
+    const double rt=dp/q,tau=rt*ct,h=inlet.dt/tau;
+    finite(rt);
+    finite(tau);
+    finite(h);
+    if (h<=0) throw std::invalid_argument("unresolved relaxation time");
+    // Exact exponential convolution for piecewise linear flow. A slope is
+    // constant over the interval, so the terminal terms use increments only.
+    const double b=-std::expm1(-h);
+    const double a=h<1e-4 ? h*(.5-h*(1./6-h/24)) : 1-b/h;
+    Series normal(n),stopped(2*n);
+    for (const auto& t:terminals) {
+        if (t.q.size()!=n || t.stopped.size()!=2*n ||
+            !(t.rp>=0 && t.rd>0 && t.compliance>=0))
+            throw std::invalid_argument("invalid terminal flow or load");
+        finite(t.rp+t.rd);
+        finite(t.compliance);
+        for (double x:t.q) finite(x);
+        for (double x:t.stopped) finite(x);
+        if (std::abs(t.q.front()-t.stopped.front())>1e-15+1e-9*std::abs(t.q.front()))
+            throw std::invalid_argument("stopped and driven runs need identical initial terminal flow");
+        const double factor=(t.compliance/ct)*t.rp*(t.rd/(t.rp+t.rd))*(b/h);
+        finite(factor);
+        for (std::size_t i=1;i<n;++i) normal[i]+=factor*(t.q[i]-t.q[i-1]);
+        for (std::size_t i=1;i<2*n;++i) stopped[i]+=factor*(t.stopped[i]-t.stopped[i-1]);
+    }
+    Distributed out{rt,ct,{tau,pout,{}},{}};
+    auto& hist=out.history.continuation_pa;
+    auto& pr=out.reservoir_pa;
+    hist.push_back(inlet.samples[0].p);
+    pr.push_back(hist.front());
+    for (std::size_t i=1;i<2*n;++i) {
+        hist.push_back(hist.back()+b*(pout-hist.back())+stopped[i]);
+        finite(hist.back());
+        if (i<n) {
+            const double q0=inlet.samples[i-1].q, q1=inlet.samples[i].q;
+            pr.push_back(pr.back()+b*(pout-pr.back())+rt*(b*q0+a*(q1-q0))+normal[i]);
+            finite(pr.back());
+        }
+    }
+    return out;
+}
+
 Combined decompose(const Analysis& inlet,const Analysis& local,const Vessel& vessel,
-                   double rho,double arrival,bool root,std::optional<History> model,
+                   double rho,double arrival,bool root,const std::optional<History>& model,
                    const Analysis* matched,double reference,std::span<const double> velocity) {
     const auto n=inlet.samples.size();
     const double period=n*inlet.dt;
@@ -66,6 +123,9 @@ Combined decompose(const Analysis& inlet,const Analysis& local,const Vessel& ves
         finite(excess0);
         if (model->tau_s<=0 || excess0<0)
             throw std::invalid_argument("history needs tau > 0 and inlet P(0) >= Pout");
+        if (!model->continuation_pa.empty() && (model->continuation_pa.size()!=2*n ||
+            model->continuation_pa.front()!=inlet.samples.front().p))
+            throw std::invalid_argument("invalid zero-inflow continuation");
         decay=-std::expm1(-period/model->tau_s);
         // Eq. 17 at distal sites. Prescribed aortic inflow has no historical flow.
         if (!root) {
@@ -85,11 +145,14 @@ Combined decompose(const Analysis& inlet,const Analysis& local,const Vessel& ves
         out.excess_w3.push_back(pe);
         out.reservoir_w3.push_back(s.p-pe);
         if (model) {
-            const double tail=excess0*std::exp(-static_cast<double>(i)*inlet.dt/model->tau_s);
+            const auto& stopped=model->continuation_pa;
+            const double tail=stopped.empty()?excess0*std::exp(-static_cast<double>(i)*inlet.dt/model->tau_s)
+                                             :stopped[i]-model->outflow_pa;
             HistorySample h{};
             h.pressure=model->outflow_pa+tail;
-            h.previous=tail*decay;
-            h.older=tail-h.previous;
+            h.older=stopped.empty()?tail*(1-decay):stopped[i+n]-model->outflow_pa;
+            h.previous=stopped.empty()?tail*decay:tail-h.older;
+            finite(h.previous);
             h.cycle=s.p-h.pressure;
             h.flow=tail*conductance;
             h.cycle_flow=s.q-h.flow;
@@ -97,6 +160,8 @@ Combined decompose(const Analysis& inlet,const Analysis& local,const Vessel& ves
             const double corrected=u-h.flow/vessel.area_m2;
             finite(corrected);
             finite(h.cycle);
+            finite(h.cycle_flow);
+            finite(h.flow);
             if (i) {
                 h.original=intensity(s.p-local.samples[i-1].p,u-last_u,zu);
                 h.corrected=intensity(h.cycle-out.history.back().cycle,corrected-last_corrected,zu);

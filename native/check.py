@@ -47,3 +47,54 @@ for site in ("root", "left", "right"):
     assert residual < 1e-8 and forward > 100 and peripheral > 10
     # The matched outlets still permit junction reflections and friction.
     assert reflection < .25*forward
+
+ct = float((directory / "compliance.txt").read_text())
+reduced = directory / "distributed"
+subprocess.run([sys.argv[1], directory / "tree.csv", directory / "full.csv", reduced,
+                "--distributed", directory / "terminal.csv", str(ct), pout,
+                "--matched", directory / "matched.csv", pout, "--timing-bound", "0.000125"], check=True)
+w2 = read(reduced / "distributed.csv", "root")
+arrest = read(directory / "arrest.csv")
+terminals = read(directory / "terminal.csv")
+assert len(w2) == 400 and len(arrest) == len(terminals) == 800
+for row in terminals:
+    if float(row["t"]) == 0:
+        assert row["zero_q"] == row["q"]
+# Independently integrate the ODE with RK4 substeps, including the second
+# stopped beat. Each substep uses interpolated inflow and constant outlet slopes.
+pout = float(pout)
+rt = sum(float(r["root_mid_p"])-pout for r in full)/sum(float(r["root_mid_q"]) for r in full)
+loads = []
+for side in ("left", "right"):
+    rows = [r for r in terminals if r["id"] == side]
+    rp, rd, c = (float(rows[0][k]) for k in ("rp", "rd", "c"))
+    loads.append((c/(1/rp+1/rd), [float(r["q"]) for r in rows],
+                  [float(r[k]) for k in ("zero_q", "zero_next_q") for r in rows]))
+for stop in (False, True):
+    x = float(full[0]["root_mid_p"])
+    y = [float(r["history_pa" if stop else "reservoir_pa"]) for r in w2]
+    if stop:
+        y.extend(float(r["history_next_pa"]) for r in w2)
+    qin = [0.]*800 if stop else [float(r["root_mid_q"]) for r in full]
+    err = abs(y[0]-x)
+    for i in range(1, len(y)):
+        forcing = sum(load[0]*(load[1+stop][i]-load[1+stop][i-1])/.002 for load in loads)
+
+        def rate(p, f):
+            q = (1-f)*qin[i-1]+f*qin[i]
+            return (q+forcing-(p-pout)/rt)/ct
+
+        h = .002/4
+        for j in range(4):
+            a = h*rate(x, j/4)
+            b = h*rate(x+a/2, (j+.5)/4)
+            c = h*rate(x+b/2, (j+.5)/4)
+            d = h*rate(x+c, (j+1)/4)
+            x += (a+2*b+2*c+d)/6
+        err = max(err, abs(y[i]-x))
+    print(f"distributed stopped={stop} RK4_max_abs_pa={err:.8g}")
+    assert err < 1e-6
+    if stop:
+        residual = max(abs(v-float(r["inlet_pa"])) for v, r in zip(y, arrest))
+        print(f"reduced_history_vs_arrested_1D_max_abs_pa={residual:.8g}")
+        assert math.isfinite(residual)

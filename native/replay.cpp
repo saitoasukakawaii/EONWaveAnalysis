@@ -13,7 +13,7 @@
 namespace {
 using namespace eon::cardio1d;
 namespace fs = std::filesystem;
-constexpr double rho=1060, pd=10000, dt=.000125, period=.8;
+constexpr double rho=1060, pd=10000, dt=.000125;
 constexpr int steps=6400, stride=16;
 constexpr double radii[]={.003,.0025,.002}, lengths[]={.08,.10,.09};
 const double c=std::sqrt(700000*.1/(2*rho*(1-.5*.5)));
@@ -29,7 +29,11 @@ std::ofstream file(const fs::path& path) {
     return out;
 }
 
-double run(const fs::path& path, bool matched) {
+struct Traces {
+    std::vector<double> q[3],stopped[3];
+};
+
+double run(const fs::path& path, Traces& data, bool matched, bool stop=false) {
     auto cfg=YAML::Load(R"(
 blood: {rho: 1060, mu: 0.004, sigma: 0.5}
 solver: {Period: 0.8, Ccfl: 0.5, couplingConservativeJunctions: true}
@@ -45,29 +49,41 @@ network:
     }
     CoupledNetwork net(cfg);
     std::vector<Outlet> loads;
+    std::vector<int> order;
     for(auto& port:net.ports()) if(port.end==End::outlet) {
         const int i=port.node==3 ? 1 : 2;
         if(port.node!=3 && port.node!=4) throw std::runtime_error("unexpected outlet");
         const auto law=matched ? TerminalLoad{0,z(i),0,pd}
                                : TerminalLoad{z(i),2*z(i),capacitance(i),pd};
+        order.push_back(i);
         loads.push_back({law,pd,0});
     }
     auto out=file(path);
-    out<<"t,root_mid_p,root_mid_q,root_mid_area,left_mid_p,left_mid_q,left_mid_area,"
+    if (stop) out<<"t,inlet_pa\n";
+    else out<<"t,root_mid_p,root_mid_q,root_mid_area,left_mid_p,left_mid_q,left_mid_area,"
           "right_mid_p,right_mid_q,right_mid_area\n";
     double start=0, previous=0;
     const int cycles=matched ? 1 : 10;
-    for(int beat=0;beat<cycles;++beat) {
+    for(int beat=0;beat<cycles+int(stop);++beat) {
         for(int k=0;k<steps;++k) {
             const double t=k*dt;
-            const double q=t<.26 ? 1.e-6*(1-std::cos(2*std::numbers::pi*t/.26)) : 0;
+            const bool arrested=stop && beat>=cycles-1;
+            const double q=!arrested && t<.26 ? 1.e-6*(1-std::cos(2*std::numbers::pi*t/.26)) : 0;
             auto x=advanceLoadedNetworkDirect(net,loads,dt,q);
             if(k%stride) continue;
             std::size_t j=0;
             while(net.ports().at(j).end!=End::inlet) ++j;
             const auto& inlet=x.step.ports.at(j).fluxState;
-            if(!k) { previous=start; start=inlet.pressure; }
-            if(beat!=cycles-1) continue;
+            if(!k && beat<cycles) { previous=start; start=inlet.pressure; }
+            if(beat<cycles-1) continue;
+            if(!matched) for(std::size_t m=0;m<loads.size();++m) {
+                const int i=order.at(m);
+                (stop?data.stopped[i]:data.q[i]).push_back(loads[m].q);
+            }
+            if(stop) {
+                out<<(beat-cycles+1)*steps*dt+t<<','<<inlet.pressure<<'\n';
+                continue;
+            }
             out<<t<<','<<inlet.pressure<<','<<-inlet.outflow<<','<<inlet.area;
             auto fields=net.committedFields();
             for(int i:{1,2}) {
@@ -80,7 +96,9 @@ network:
         }
     }
     out.close();
-    std::cout<<path<<" start_pa="<<start<<" last_cycle_start_change_pa="<<start-previous<<'\n';
+    std::cout<<path<<" start_pa="<<start;
+    if(!matched) std::cout<<" last_cycle_start_change_pa="<<start-previous;
+    std::cout<<'\n';
     if(!matched && std::abs(start-previous)>.01) throw std::runtime_error("unsettled inlet");
     return start;
 }
@@ -94,6 +112,9 @@ void decay(const fs::path& dir,double initial) {
     auto params=file(dir/"history.txt");
     params<<resistance*compliance<<' '<<pd<<'\n';
     params.close();
+    auto ct=file(dir/"compliance.txt");
+    ct<<compliance<<'\n';
+    ct.close();
     namespace zero=eon::cardio;
     zero::Config cfg;
     cfg.rk4=true;
@@ -127,8 +148,20 @@ int main(int argc,char** argv) try {
     for(int i:{1,2}) tree<<(i==1?"left":"right")<<",fork,"<<lengths[i]/2<<','<<area(i)
                           <<','<<c<<",elastic-reference,\n";
     tree.close();
-    const double initial=run(dir/"full.csv",false);
-    run(dir/"matched.csv",true);
+    Traces traces;
+    const double initial=run(dir/"full.csv",traces,false);
+    run(dir/"matched.csv",traces,true);
+    // Replay the same nine warm-up beats, then suppress two ejections.
+    if(run(dir/"arrest.csv",traces,false,true)!=initial)
+        throw std::runtime_error("different initial state");
+    auto table=file(dir/"terminal.csv");
+    table<<"t,id,rp,rd,c,q,zero_q,zero_next_q\n";
+    constexpr int n=steps/stride;
+    for(int i:{1,2}) for(int k=0;k<n;++k)
+        table<<k*stride*dt<<','<<(i==1?"left":"right")<<','<<z(i)<<','<<2*z(i)<<','
+             <<capacitance(i)<<','<<traces.q[i].at(k)<<','<<traces.stopped[i].at(k)<<','
+             <<traces.stopped[i].at(n+k)<<'\n';
+    table.close();
     decay(dir,initial);
     return 0;
 } catch(const std::exception& e) {

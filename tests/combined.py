@@ -95,3 +95,27 @@ with tempfile.TemporaryDirectory() as tmp:
             r[j] += (1 if j != 3 else 1e-6*(-1)**i)
         write(d/"paired", rows)
         run("bad"+str(j), *pair, "--smooth", error=reason)
+
+    terminal = d/"terminal"
+    dist = ["--distributed", terminal, "1e-8", str(pout)]
+    rt = (sum(tail)+sum(p))/sum(q)
+    tau2 = rt*1e-8
+    with terminal.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow("t id rp rd c q zero_q zero_next_q".split())
+        for site in ("left", "right"):
+            for i in range(n):
+                t = i*dt
+                writer.writerow([t, site, 1e8, 1e8, 1e-9, 0, 1e-7*t, 1e-7*(t+1)])
+    out = run("stopped", *dist)
+    w2 = read(out/"distributed.csv")
+    # Constant slope gives a constant source in the pressure ODE.
+    steady = pout+rt*2*5e-2*1e-7
+    for i, row in enumerate(w2[:n]):
+        for key, t in [("history_pa", i*dt), ("history_next_pa", i*dt+1)]:
+            close(row[key], steady+(ref-steady)*math.exp(-t/tau2))
+        close(float(row["reservoir_pa"])+float(row["excess_pa"]), full[i][2])
+    run("ambiguous", *dist, *hist, error="excludes")
+    run("filter", *dist, "--smooth", error="excludes")
+    terminal.write_text(terminal.read_text().split("0.0,right")[0])
+    run("incomplete", *dist, error="incomplete terminal")
