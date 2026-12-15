@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.16)
+project(EONWaveAnalysis VERSION 0.1.0 LANGUAGES CXX)
+add_library(WaveAnalysis src/wave.cpp src/network.cpp)
+add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
+target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
+target_include_directories(WaveAnalysis PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+add_executable(eon-wave src/main.cpp)
+target_link_libraries(eon-wave PRIVATE EON::WaveAnalysis)
+include(GNUInstallDirs)
+install(TARGETS WaveAnalysis eon-wave EXPORT EONWaveAnalysisTargets)
+install(DIRECTORY include/ DESTINATION include)
+install(EXPORT EONWaveAnalysisTargets NAMESPACE EON:: FILE EONWaveAnalysisConfig.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/EONWaveAnalysis)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(wave-tests tests/wave.cpp)
+        target_link_libraries(wave-tests PRIVATE EON::WaveAnalysis)
+        add_test(NAME analytical COMMAND wave-tests)
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME pipeline COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pipeline.py
+                     $<TARGET_FILE:eon-wave>)
+        endif()
+    endif()
+endif()

@@ -1,0 +1,350 @@
+#include <eonwave/wave.hpp>
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string_view>
+
+namespace fs = std::filesystem;
+using namespace eon::wave;
+namespace {
+constexpr auto usage =
+    "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
+    "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n";
+using Row = std::vector<std::string>;
+using Indices = std::map<std::string,std::size_t>;
+using Results = std::vector<std::optional<Analysis>>;
+struct Options {
+    Settings cfg;
+    std::optional<Reservoir> rc;
+    std::optional<unsigned> cycle;
+};
+
+template<class T=double> T number(const std::string& value) {
+    T v{};
+    auto end=value.data()+value.size();
+    auto [p,ec]=std::from_chars(value.data(),end,v);
+    if (ec!=std::errc{} || p!=end || !std::isfinite(v))
+        throw std::invalid_argument("invalid number: "+value);
+    return v;
+}
+
+Options parse(int argc, char** argv) {
+    Options o;
+    for (int i=4; i<argc; ++i) {
+        std::string key=argv[i];
+        auto next=[&]() -> std::string {
+            if (++i==argc) throw std::invalid_argument("missing value for "+key);
+            return argv[i];
+        };
+        if (key=="--rho") o.cfg.rho=number(next());
+        else if (key=="--bins") o.cfg.harmonics=number<unsigned>(next());
+        else if (key=="--cycle") o.cycle=number<unsigned>(next());
+        else if (key=="--floor") o.cfg.relative_floor=number(next());
+        else if (key=="--timing-bound") o.cfg.timing_bound_s=number(next());
+        else if (key=="--smooth") o.cfg.smooth=true;
+        else if (key=="--rc")
+            o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
+        else throw std::invalid_argument("unknown argument "+key);
+    }
+    return o;
+}
+
+struct Csv {
+    std::ifstream input;
+    Row header;
+    static Row split(std::string line) {
+        if (!line.empty() && line.back()=='\r') line.pop_back();
+        Row row;
+        std::size_t pos=0;
+        for (;;) {
+            auto end=line.find(',',pos);
+            row.push_back(line.substr(pos,end-pos));
+            if (end==std::string::npos) return row;
+            pos=end+1;
+        }
+    }
+    explicit Csv(const char* path): input(path) {
+        std::string line;
+        if (!std::getline(input,line)) throw std::runtime_error(std::string("cannot read ")+path);
+        header=split(line);
+        auto names=header;
+        std::sort(names.begin(),names.end());
+        if (names.front().empty() || std::adjacent_find(names.begin(),names.end())!=names.end())
+            throw std::invalid_argument("empty or duplicate CSV column");
+    }
+    bool read(Row& row) {
+        std::string line;
+        if (!std::getline(input,line)) {
+            if (input.bad()) throw std::runtime_error("CSV read failed");
+            return false;
+        }
+        row=split(line);
+        if (row.size()!=header.size()) throw std::invalid_argument("CSV width mismatch");
+        return true;
+    }
+};
+
+std::vector<Station> topology(const char* path) {
+    Csv file(path);
+    if (file.header!=Row{"id","parent","length_m","area_m2","c_m_s","c_source","load_pa_s_m3"})
+        throw std::invalid_argument("invalid tree header");
+    std::vector<Station> tree;
+    Indices ids;
+    Row row;
+    while (file.read(row)) {
+        if (row[0].find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos)
+            throw std::invalid_argument("invalid station identifier");
+        Station s{row[0],{},number(row[2]),{number(row[3]),number(row[4]),row[5]},{}};
+        if (!row[1].empty()) {
+            if (!ids.contains(row[1])) throw std::invalid_argument("unknown parent "+row[1]);
+            s.parent=ids.at(row[1]);
+        }
+        if (!row[6].empty()) s.load=number(row[6]);
+        ids.emplace(s.id,tree.size());
+        tree.push_back(s);
+    }
+    return tree;
+}
+
+Results calculate(const char* path, const std::vector<Station>& tree, const Options& o, Series& time) {
+    Csv file(path);
+    Indices cols;
+    for (std::size_t i=0; i<file.header.size(); ++i) cols.emplace(file.header[i],i);
+    if (!cols.contains("t") || (o.cycle && !cols.contains("cycle")))
+        throw std::invalid_argument("missing t or selected cycle column");
+    struct Input { std::size_t index, p, q; Series pressure,flow; };
+    std::vector<Input> inputs;
+    for (std::size_t i=0; i<tree.size(); ++i) {
+        auto p=tree[i].id+"_mid_p", q=tree[i].id+"_mid_q";
+        if (cols.contains(p)!=cols.contains(q) || (!i && !cols.contains(p)))
+            throw std::invalid_argument("need both "+p+" and "+q);
+        if (cols.contains(p)) inputs.push_back({i,cols.at(p),cols.at(q),{},{}});
+    }
+    Row row;
+    while (file.read(row)) {
+        if (o.cycle && number<unsigned>(row[cols.at("cycle")])!=*o.cycle) continue;
+        time.push_back(number(row[cols.at("t")]));
+        for (auto& in: inputs) {
+            in.pressure.push_back(number(row[in.p]));
+            in.flow.push_back(number(row[in.q]));
+        }
+    }
+    Results results(tree.size());
+    for (auto& in: inputs)
+        results[in.index]=analyze(time,in.pressure,in.flow,tree[in.index].vessel,o.cfg,
+                                  in.index ? std::nullopt : o.rc);
+    return results;
+}
+
+std::ofstream output(const fs::path& path) {
+    std::ofstream out;
+    out.exceptions(std::ios::failbit|std::ios::badbit);
+    out.open(path);
+    out<<std::setprecision(17);
+    return out;
+}
+std::ostream& operator<<(std::ostream& out, const Scalar& x) {
+    if (x) out<<*x;
+    return out;
+}
+void components(std::ostream& out, const std::optional<Complex>& v) {
+    if (v) {
+        out<<v->real()<<','<<v->imag()<<','<<std::abs(*v)<<',';
+        if (std::abs(*v)>0) out<<std::arg(*v);
+    } else out<<",,,";
+}
+
+void export_tables(const fs::path& dir, const std::vector<Station>& tree,
+                   const std::vector<Junction>& net, const Results& results,
+                   const Series& time, const Options& o) {
+    auto nodes=output(dir/"stations.csv"), wave=output(dir/"waves.csv"),
+         freq=output(dir/"spectrum.csv"), path=output(dir/"propagation.csv"),
+         echoes=output(dir/"sources.csv");
+    nodes<<"id,parent,length_m,distance_m,one_way_s,area_m2,c_m_s,c_source,load_pa_s_m3,"
+           "zc_pa_s_m3,R_pressure,T_pressure,reflection_magnitude,reflected_power_ratio,measured\n";
+    wave<<"id,t_s,p_pa,q_m3_s,pf_pa,pb_pa,qf_m3_s,qb_m3_s,dpf_pa,dpb_pa,"
+          "wi_W_m2_s2,wif_W_m2_s2,wib_W_m2_s2,wp_W,wpf_W,wpb_W,pq_W,reservoir_pa,excess_pa\n";
+    freq<<"id,hz,zin_re,zin_im,zin_abs,zin_rad,gamma_re,gamma_im,gamma_abs,gamma_rad,"
+          "timing_phase_bound_rad,p_re,p_im,q_re,q_im\n";
+    path<<"up,down,hz,T_re,T_im,T_abs,T_rad,attenuation_np_m,delay_s,phase_speed_m_s,"
+          "phase_residual_rad,timing_phase_bound_rad\n";
+    echoes<<"id,round_trip_s,predicted_gain,fitted_gain,signed_match,overlaps,outside_record\n";
+    for (std::size_t i=0; i<tree.size(); ++i) {
+        auto& s=tree[i];
+        auto& j=net[i];
+        auto& a=results[i];
+        nodes<<s.id<<','<<(i?tree[*s.parent].id:"")<<','<<s.length_m<<','<<j.distance_m<<','
+             <<j.one_way_s<<','<<s.vessel.area_m2<<','<<s.vessel.speed_m_s<<','
+             <<s.vessel.speed_source<<','<<s.load<<','<<s.vessel.impedance(o.cfg.rho)<<','
+             <<j.reflection<<','<<j.transmission<<',';
+        if (a) nodes<<a->reflection_magnitude<<','<<a->reflected_power_ratio<<",1\n";
+        else { nodes<<",,0\n"; continue; }
+        for (std::size_t k=0; k<time.size(); ++k) {
+            auto& v=a->samples[k];
+            wave<<s.id<<','<<time[k]<<','<<v.p<<','<<v.q<<','<<v.pf<<','<<v.pb<<','
+                <<v.qf<<','<<v.qb<<','<<v.dpf<<','<<v.dpb<<','<<v.wi<<','<<v.wif<<','
+                <<v.wib<<','<<v.wp<<','<<v.wpf<<','<<v.wpb<<','<<v.hydraulic<<','
+                <<v.reservoir<<','<<v.excess<<'\n';
+        }
+        for (auto& b:a->bins) {
+            freq<<s.id<<','<<b.hz<<',';
+            components(freq,b.zin);
+            freq<<',';
+            components(freq,b.reflection);
+            freq<<','<<b.timing_phase_bound_rad<<','<<b.p.real()<<','<<b.p.imag()<<','
+                <<b.q.real()<<','<<b.q.imag()<<'\n';
+        }
+        if (!i) continue;
+        auto u=*s.parent;
+        while (u && !results[u]) u=*tree[u].parent;
+        auto bins=transfer(*results[u],*a,j.distance_m-net[u].distance_m,
+                           j.one_way_s-net[u].one_way_s,o.cfg.relative_floor);
+        for (std::size_t k=0; k<bins.size(); ++k) {
+            auto& b=bins[k];
+            path<<tree[u].id<<','<<s.id<<','<<b.hz<<',';
+            components(path,b.gain);
+            path<<','<<b.attenuation_np_m<<','<<b.delay_s<<','<<b.phase_speed_m_s<<','
+                <<b.phase_residual_rad<<','<<a->bins[k+1].timing_phase_bound_rad<<'\n';
+        }
+    }
+    for (auto& e: locate(*results[0],net))
+        echoes<<tree[e.station].id<<','<<e.delay_s<<','<<e.predicted_gain<<','<<e.fitted_gain
+              <<','<<e.signed_match<<','<<e.overlaps<<','<<e.outside_record<<'\n';
+    nodes.close();
+    wave.close();
+    freq.close();
+    path.close();
+    echoes.close();
+}
+
+// Discrete station rows avoid inventing measurements between branches.
+// Each displayed column is the mean over its sample range.
+void spacetime(const fs::path& dir, const std::vector<Station>& tree,
+               const std::vector<Junction>& net, const Results& results, const Series& time) {
+    auto out=output(dir/"spacetime.svg");
+    out<<std::setprecision(5);
+    std::size_t count=0;
+    double peak=0;
+    for (const auto& a:results) if (a) {
+        ++count;
+        for (auto& s:a->samples) peak=std::max({peak,std::abs(s.pf),std::abs(s.pb)});
+    }
+    const auto h=140+2*(count*34+70);
+    const auto cols=std::min<std::size_t>(time.size(),960);
+    const double width=960./cols;
+    out<<R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1270 )"<<h<<R"svg(" font-family="sans-serif" fill="#162b43">
+<rect width="100%" height="100%" fill="#fbfaf6"/>
+<text x="26" y="38" font-size="23" font-weight="bold">Pulse propagation</text>
+<text x="26" y="66" font-size="15">Station / distance from root (m)   |   Pressure change from first sample (Pa)</text>
+<defs><linearGradient id="scale"><stop stop-color="#1952a0"/><stop offset="50%" stop-color="#ffffff"/><stop offset="100%" stop-color="#bd351e"/></linearGradient></defs>
+<rect x="935" y="22" width="220" height="14" fill="url(#scale)"/>
+<text x="935" y="58" text-anchor="end">)svg"<<-peak<<"</text><text x=\"1045\" y=\"58\">0</text>"
+       <<"<text x=\"1155\" y=\"58\">"<<peak<<"</text>\n";
+    int y=104;
+    for (bool back:{false,true}) {
+        out<<"<text x=\"26\" y=\""<<y<<"\" font-size=\"18\" font-weight=\"bold\">"
+           <<(back?"Backward":"Forward")<<"</text>\n";
+        y+=12;
+        for (std::size_t i=0; i<tree.size(); ++i) if (results[i]) {
+            out<<"<text x=\"26\" y=\""<<y+21<<"\" font-size=\"14\">"<<tree[i].id
+               <<" / "<<net[i].distance_m<<"</text>\n";
+            out<<"<g shape-rendering=\"crispEdges\">";
+            for (std::size_t k=0; k<cols; ++k) {
+                auto first=k*time.size()/cols, last=(k+1)*time.size()/cols;
+                double mean=0;
+                for (auto m=first; m<last; ++m) {
+                    auto& s=results[i]->samples[m];
+                    mean+=(back?s.pb:s.pf)/(last-first);
+                }
+                double t=peak ? std::abs(mean)/peak : 0;
+                auto channel=[&](int cold,int warm) {return std::lround(std::lerp(255.,double(mean<0?cold:warm),t));};
+                out<<"<rect x=\""<<250+k*width<<"\" y=\""<<y<<"\" width=\""<<width
+                   <<"\" height=\"32\" fill=\"rgb("<<channel(25,189)<<','<<channel(82,53)
+                   <<','<<channel(160,30)<<")\"/>\n";
+            }
+            out<<"</g>\n";
+            y+=34;
+        }
+        for (int tick=0; tick<=4; ++tick)
+            out<<"<text x=\""<<250+240*tick<<"\" y=\""<<y+20
+               <<"\" text-anchor=\"middle\">"<<std::lerp(time.front(),time.back(),tick/4.)
+               <<" s</text>\n";
+        y+=58;
+    }
+    out<<"</svg>\n";
+    out.close();
+}
+
+void report(const fs::path& dir, const Options& o, const Series& time, const Analysis& a) {
+    auto out=output(dir/"report.md");
+    out<<std::setprecision(10);
+    out<<"# EONWaveAnalysis 0.1\n\n"
+       <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
+       <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
+    if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";
+    out<<"Density = "<<o.cfg.rho<<" kg/m³. See stations.csv for each supplied speed, "
+          "its source, reference area, characteristic impedance and topology.\n\n"
+          "## Assumptions and timing\n\n"
+          "Local linear waves, real constant Zc, fixed reference area, dU = dQ/A, "
+          "positive flow downstream. Directional traces are changes from sample zero. "
+          "Interval increments and derivative products are recorded at the right endpoint "
+          "(first row uses zero). Their interval centers precede the timestamps by "
+       <<a.dt/2<<" s. Filter is "
+       <<(o.cfg.smooth?"circular symmetric FIR [1,2,1]/4 on P and Q, zero phase on retained bins, periodic boundaries"
+                       :"none, zero added filter phase")
+       <<". Upstream acquisition and preprocessing phase are unknown. ";
+    if (o.cfg.timing_bound_s)
+        out<<"Declared relative timing uncertainty ≤ "<<*o.cfg.timing_bound_s
+           <<" s. Tables give 2πf times that bound in radians for directly paired channels. ";
+    else out<<"Relative timing uncertainty unknown. Timing bounds are blank. ";
+    out<<"No inferred alignment or phase correction. Timing bounds do not bound nonlinear "
+          "errors in separated components.\n\n"
+          "Rectangular DFT, negative exponential, "<<a.bins.size()-1<<" positive frequencies, "
+          "spacing "<<1/(time.size()*a.dt)<<" Hz. Relative floor "<<o.cfg.relative_floor
+       <<". Use whole periods without the repeated endpoint to minimize leakage. "
+          "Blank fields indicate unavailable or unresolved quantities. "
+          "Phase residual is wrapped measured forward phase minus predicted phase, in radians. "
+          "Delay uses the nearest cycle to the supplied travel time. A wrong prior by half "
+          "a period can select the wrong branch. Attenuation includes junction gains.\n\n"
+          "## Interpretation\n\n"
+          "Space-time rows follow input order with distance labels. Both panels share a "
+          "scale and use at most 960 time averages. Parent links are in stations.csv. "
+          "Sources use lossless, first-return paths and real loads. Signed matches are "
+          "individual correlations, not probabilities or unique localizations. "
+          "Neighboring echoes, dispersion, multiple reflections and distributed loads can confound them.\n\n";
+    if (o.rc)
+        out<<"Root flow drives a two-element reservoir with piecewise-linear inflow. R = "
+           <<o.rc->resistance<<" Pa s/m³, C = "<<o.rc->compliance<<" m³/Pa, P∞ = "
+           <<o.rc->asymptote_pa<<" Pa, initial reservoir pressure = "<<o.rc->initial_pa<<" Pa.\n";
+    else out<<"Reservoir disabled. Supply --rc with independent parameters and root inflow.\n";
+    out.close();
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc==2 && std::string_view(argv[1])=="--help") { std::cout<<usage; return 0; }
+    if (argc<4) { std::cerr<<usage; return 2; }
+    try {
+        auto opts=parse(argc,argv);
+        auto tree=topology(argv[1]);
+        auto net=scatter(tree,opts.cfg.rho);
+        Series time;
+        auto results=calculate(argv[2],tree,opts,time);
+        fs::path dir=argv[3];
+        if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
+        export_tables(dir,tree,net,results,time,opts);
+        spacetime(dir,tree,net,results,time);
+        report(dir,opts,time,*results.front());
+        std::cout<<"Analyzed "<<time.size()<<" samples at "<<1/results.front()->dt
+                 <<" Hz. Results in "<<dir<<'\n';
+    } catch (const std::exception& e) {
+        std::cerr<<"eon-wave: "<<e.what()<<'\n';
+        return 1;
+    }
+}
