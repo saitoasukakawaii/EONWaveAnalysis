@@ -2,6 +2,18 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.2 单周期分析
+
+在命令末尾增加 `--beat`，即可在原有输出之外生成以下文件。输入应为一个完整周期，首尾不重复。多周期数据请用 `--cycle N` 选取一个周期。
+
+| 文件 | 分析内容 |
+|---|---|
+| `pulse.csv` | SBP、DBP、平均压、脉压、最大升压速率、波足、收缩峰、切迹候选、可分辨的 P1/P2、AP、AIx，以及 PU 环和平方和法局部波速 |
+| `velocity_waves.csv` | 独立的压力–速度分离和增量波强。优先使用瞬时面积计算速度，缺少面积时使用参考面积 |
+| `transit.csv` | 波足和互相关两种时延、路径波速、脉压放大比。支持用 `--pair UP DOWN METRES` 指定跨分支有效距离 |
+
+另提供 [PWDB 转换工具](tools/pwdb.py)。数据准备、计算公式、时序对齐、质量标记及外部基准见 [单周期分析指南](docs/pulse.md)。这些测量不会自动改写拓扑中指定的波速。
+
 ## 运行四测点分叉示例
 
 需要 CMake 3.16+、支持浮点 `from_chars` 的 C++20 工具链。生成示例和运行端到端测试需要 Python 3。以下为 Linux 单配置构建命令。
@@ -40,7 +52,7 @@ distal,aorta,0.2,0.0004,5,model,26500000
 
 仅叶节点可填末端实电阻（Pa·s/m³）。留空表示未知。只做局部分析可仅提供根节点。标识符使用英文字母、数字、下划线和连字符。输入为无引号、逗号分隔的 UTF-8 纯文本，数值不带单位，来源字段不得含逗号。
 
-信号表以 `t`（秒）及每个测点的 `<id>_mid_p`（Pa）、`<id>_mid_q`（m³/s）为列。根部必须提供，其他节点可成对省略。兼容 EONCardio1D 的 [boileau-loaded-network 采样列](https://github.com/saitoasukakawaii/EONCardio1D/blob/main/tests/boileau_loaded_network.cpp)。额外列会被忽略，包括瞬时面积。使用管段中点数据时，按实际中点距离设置拓扑，避免把中点当成分叉口。所有测点共享时间轴，至少三行，步长相对偏差不得超过 1e-6。外部重采样应事先记录滤波及相位影响。
+信号表以 `t`（秒）及每个测点的 `<id>_mid_p`（Pa）、`<id>_mid_q`（m³/s）为列。根部必须提供，其他节点可成对省略。兼容 EONCardio1D 的 [boileau-loaded-network 采样列](https://github.com/saitoasukakawaii/EONCardio1D/blob/main/tests/boileau_loaded_network.cpp)。默认忽略额外列。启用单周期分析后读取可选的 `<id>_mid_area`（m²）。使用管段中点数据时，按实际中点距离设置拓扑，避免把中点当成分叉口。所有测点共享时间轴，至少三行，步长相对偏差不得超过 1e-6。外部重采样应事先记录滤波及相位影响。
 
 | 选项 | 作用 |
 |---|---|
@@ -70,4 +82,4 @@ Analysis postprocess(const Series& t, const Series& p, const Series& q) {
 }
 ```
 
-详细接口见 [wave.hpp](include/eonwave/wave.hpp)，公式、相位约定、验收值和限制见 [分析方法](docs/methods.md)。本项目目前使用解析信号和合成网络验证，未进行患者数据、临床或完整求解器联合验证。
+详细接口见 [wave.hpp](include/eonwave/wave.hpp)，公式、相位约定、验收值和限制见 [分析方法](docs/methods.md)。常规测试使用解析信号、合成树和仿照 PWDB 格式生成的样本。公开虚拟受试者压力回归由独立工作流执行。未进行患者数据、临床或完整求解器联合验证。

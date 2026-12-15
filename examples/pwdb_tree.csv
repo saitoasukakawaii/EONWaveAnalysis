@@ -1,0 +1,3 @@
+id,parent,length_m,area_m2,c_m_s,c_source,load_pa_s_m3
+AorticRoot,,0,0.0004,5,illustrative,
+IliacBif,AorticRoot,0.4,0.00005,6,illustrative,

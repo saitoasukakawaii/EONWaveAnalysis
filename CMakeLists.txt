@@ -22,8 +22,13 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_executable(wave-tests tests/wave.cpp)
         target_link_libraries(wave-tests PRIVATE EON::WaveAnalysis)
         add_test(NAME analytical COMMAND wave-tests)
+        add_executable(pulse-tests tests/pulse.cpp)
+        target_link_libraries(pulse-tests PRIVATE EON::WaveAnalysis)
+        add_test(NAME single_cycle COMMAND pulse-tests)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME pwdb_adapter COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pwdb_cli.py
+                     $<TARGET_FILE:eon-wave>)
             add_test(NAME pipeline COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pipeline.py
                      $<TARGET_FILE:eon-wave>)
         endif()

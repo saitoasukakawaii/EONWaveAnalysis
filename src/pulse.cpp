@@ -190,11 +190,37 @@ Transit transit(const Beat& up, const Beat& down, double distance, Scalar timing
             return t;
         }
     }
+    double location=double(k), center=corr[k];
     double left=corr[(k+count-1)%count], right=corr[(k+1)%count];
-    double curvature=2*corr[k]-left-right;
-    if (curvature<=0) { t.ambiguous=true; return t; }
+    if (n>count) {
+        // The coarse peak only chooses the neighborhood. Refine on the
+        // original samples, halving the search stride down to one sample.
+        auto full_x=centered(up.pressure,n), full_y=centered(down.pressure,n);
+        double denominator=std::sqrt(std::inner_product(full_x.begin(),full_x.end(),full_x.begin(),0.))*
+                           std::sqrt(std::inner_product(full_y.begin(),full_y.end(),full_y.begin(),0.));
+        auto score=[&](std::size_t lag) {
+            double sum=0;
+            for (std::size_t i=0; i<n; ++i) sum+=full_x[i]*full_y[(i+lag)%n];
+            return std::clamp(sum/denominator,-1.,1.);
+        };
+        auto index=std::size_t(std::round(double(k)*n/count))%n;
+        center=score(index);
+        for (std::size_t step=(n+count-1)/count; step; step/=2) {
+            auto a=(index+n-step)%n, b=(index+step)%n;
+            double ca=score(a), cb=score(b);
+            if (ca>center && ca>=cb) { index=a; center=ca; }
+            else if (cb>center) { index=b; center=cb; }
+        }
+        left=score((index+n-1)%n);
+        right=score((index+1)%n);
+        location=double(index);
+        t.correlation=center;
+        t.correlation_dt=up.dt;
+    }
+    double curvature=2*center-left-right;
+    if (curvature<=0 || center<left || center<right) { t.ambiguous=true; return t; }
     double offset=.5*(right-left)/curvature;
-    t.correlation_delay_s=std::remainder((k+offset)*t.correlation_dt,period);
+    t.correlation_delay_s=std::remainder((location+offset)*t.correlation_dt,period);
     t.correlation_pwv=speed(*t.correlation_delay_s,t.correlation_dt);
     return t;
 }
