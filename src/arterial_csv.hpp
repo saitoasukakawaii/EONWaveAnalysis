@@ -35,7 +35,8 @@ inline std::vector<Station> geometry(const char* path) {
 inline std::vector<RCR> terminals(const char* path,std::vector<Station>& tree,const std::string& mode,double rho) {
     Csv csv(path);
     Row header{"id","r_pa_s_m3"};
-    if (mode!="pure") header.push_back("c_m3_pa");
+    if (mode=="explicit") header={"id","rp_pa_s_m3","rd_pa_s_m3","c_m3_pa"};
+    else if (mode!="pure") header.push_back("c_m3_pa");
     if (csv.header!=header) throw std::invalid_argument("invalid load header");
     std::vector<RCR> loads;
     Row row;
@@ -45,6 +46,10 @@ inline std::vector<RCR> terminals(const char* path,std::vector<Station>& tree,co
         if (mode=="pure") {
             if (it->load) throw std::invalid_argument("duplicate terminal");
             it->load=number(row[1]);
+            continue;
+        }
+        if (mode=="explicit") {
+            loads.push_back({row[0],number(row[1]),number(row[2]),number(row[3])});
             continue;
         }
         const double z=it->vessel.impedance(rho);

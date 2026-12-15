@@ -8,7 +8,7 @@ namespace fs=std::filesystem;
 using namespace eon::wave;
 using namespace eon::wave::csv;
 namespace {
-constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal|pure\n"
+constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal|pure|explicit\n"
     "  [--wall-time S] [--walls FILE.csv] [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
 
 void walls(const char* path,LinearModel& model) {
@@ -147,8 +147,8 @@ int main(int argc,char** argv) try {
         else if (arg=="--resistance") mode=argv[i+1];
         else throw std::invalid_argument("unknown option "+arg);
     }
-    if (mode!="total" && mode!="distal" && mode!="pure")
-        throw std::invalid_argument("specify --resistance total, distal or pure");
+    if (mode!="total" && mode!="distal" && mode!="pure" && mode!="explicit")
+        throw std::invalid_argument("specify --resistance total, distal, pure or explicit");
     fs::path dir=argv[4];
     if (fs::exists(dir)) throw std::runtime_error("output directory exists");
     auto tree=geometry(argv[1]);
@@ -225,8 +225,8 @@ int main(int argc,char** argv) try {
     }
     auto report=output(dir/"report.md");
     report<<"# Periodic linear arterial network\n\n"
-          <<"Prescribed inlet flow, real Zc at every RCR proximal port. Terminal R means "
-          <<mode<<" resistance. See "<<(mode=="pure"?"resistors.csv":"rcr.csv")
+          <<"Prescribed inlet flow. Terminal resistance mode is "
+          <<mode<<". See "<<(mode=="pure"?"resistors.csv":"rcr.csv")
           <<" for the loads and tree.csv for "
             "the reference areas and speed sources. Piecewise uniform tubes, continuous "
             "junction pressure and conserved flow. No local junction losses.\n\n"

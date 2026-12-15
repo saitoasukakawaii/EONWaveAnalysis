@@ -8,7 +8,18 @@ from urllib.request import urlopen
 
 import openpyxl
 
-ARTICLES = {"cca":14354707, "aaa":14354713, "bifurcation":14354710, "rig":14354704}
+# Identify supplements by their actual contents. The repository's titles
+# do not match the workbooks attached to the versioned records.
+ARTICLES = {
+    "cca": (14354713, 27397405,
+            "c632abf91fddaa4b9944befcf12c893536e9c6ad1a3b27aa92f6fc41408f7e51", "Stenosis_Baseline"),
+    "aaa": (14354704, 27397396,
+            "22778adc5e5fd15da528ac0b5d44c83eb3f7fc1ae9dae6f3c423a300636ce270", "Baseline"),
+    "rig": (14354710, 27397402,
+            "94dbb4a4d7e7dd1c6bdac1d8248ecd269b449739d32cad05989efc356b34bd7b", "Baseline"),
+    "bifurcation": (14354707, 27397399,
+            "6506d5112660dac67f34c4d819270b0b24ab6e1856b42e45647bcd2c690de316", "Baseline"),
+}
 
 
 def download(url):
@@ -22,33 +33,24 @@ def download(url):
             time.sleep(2**attempt)
 
 
-def fetch(folder, name, article):
-    doi = f"10.6084/m9.figshare.{article}"
-    meta = json.loads(download(f"https://api.figshare.com/v2/articles/{article}/versions/1"))
-    files = [f for f in meta["files"] if f["name"].lower().endswith(".xlsx")]
-    if len(files)!=1 or not meta["doi"].startswith(doi):
-        raise ValueError(f"unexpected Figshare article {article}")
-    file, = files
+def fetch(folder, name):
+    article, fid, checksum, first = ARTICLES[name]
     path = folder/(name+".xlsx")
-    data = path.read_bytes() if path.exists() else download(f"https://figshare.com/ndownloader/files/{file['id']}")
-    if len(data)!=file["size"] or hashlib.md5(data).hexdigest()!=file["computed_md5"]:
-        raise ValueError(f"Figshare checksum mismatch for {name}")
+    data = path.read_bytes() if path.exists() else download(f"https://figshare.com/ndownloader/files/{fid}")
+    if hashlib.sha256(data).hexdigest()!=checksum:
+        raise ValueError(f"Figshare SHA-256 mismatch for {name}")
     path.write_bytes(data)
     book = openpyxl.load_workbook(path,read_only=True,data_only=True)
-    sheets = {}
-    for ws in book:
-        header = list(ws.iter_rows(max_row=5,max_col=14,values_only=True))
-        sheets[ws.title] = dict(rows=ws.max_row,cols=ws.max_column,header=header)
+    sheets = {ws.title:[ws.max_row,ws.max_column] for ws in book}
     book.close()
-    info = dict(doi=doi+".v1", file_id=file["id"], original=file["name"], license=meta["license"]["name"],
-                sha256=hashlib.sha256(data).hexdigest(), sheets=sheets)
-    (folder/(name+".json")).write_text(json.dumps(info,indent=2,default=str)+"\n")
-    print(name, info["sha256"], info["license"],len(sheets),list(sheets)[:12])
-    print(str(next(iter(sheets.values())))[:1200])
+    if next(iter(sheets))!=first:
+        raise ValueError(f"unexpected workbook for {name}")
+    return dict(doi=f"10.6084/m9.figshare.{article}.v1",file_id=fid,sha256=checksum,
+                authors="Weiwei Jin and Jordi Alastruey (2021)",license="CC BY 4.0",sheets=sheets)
 
 
 if __name__=="__main__":
     dest = Path(sys.argv[1])
     dest.mkdir(parents=True,exist_ok=True)
-    for label, article_id in ARTICLES.items():
-        fetch(dest,label,article_id)
+    manifest = {name:fetch(dest,name) for name in ARTICLES}
+    (dest/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")

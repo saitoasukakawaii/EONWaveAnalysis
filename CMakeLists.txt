@@ -1,11 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.9.0 LANGUAGES CXX)
-add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp)
+project(EONWaveAnalysis VERSION 0.10.0 LANGUAGES CXX)
+add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp src/lesion.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
 target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
 target_include_directories(WaveAnalysis PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
+add_executable(eon-lesion src/lesion_cli.cpp)
+target_link_libraries(eon-lesion PRIVATE EON::WaveAnalysis)
 add_executable(eon-heart src/heart_cli.cpp)
 target_link_libraries(eon-heart PRIVATE EON::WaveAnalysis)
 add_executable(eon-periodic src/cycle.cpp)
@@ -20,7 +22,7 @@ if(MSVC)
     target_compile_options(eon-wave PRIVATE /utf-8)
 endif()
 include(GNUInstallDirs)
-install(TARGETS WaveAnalysis eon-wave eon-pwdb eon-track eon-periodic eon-heart EXPORT EONWaveAnalysisTargets)
+install(TARGETS WaveAnalysis eon-wave eon-pwdb eon-track eon-periodic eon-heart eon-lesion EXPORT EONWaveAnalysisTargets)
 install(DIRECTORY include/ DESTINATION include)
 install(EXPORT EONWaveAnalysisTargets NAMESPACE EON:: FILE EONWaveAnalysisConfig.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/EONWaveAnalysis)
@@ -35,6 +37,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_test(NAME single_cycle COMMAND pulse-tests)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME lesion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lesion.py
+                     $<TARGET_FILE:eon-lesion> $<TARGET_FILE:eon-periodic>)
             add_test(NAME closed_heart COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/heart.py
                      $<TARGET_FILE:eon-heart>)
             add_test(NAME valve_wall COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/valve_wall.py
