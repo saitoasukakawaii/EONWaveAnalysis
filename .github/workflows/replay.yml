@@ -23,7 +23,7 @@ jobs:
           repository: saitoasukakawaii/EONCardio0D
           ref: c0bc32cd84452443c955c084ec110c107826c5c1
           path: build-0d
-      - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libeigen3-dev libmuparser-dev gfortran
+      - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libeigen3-dev libmuparser-dev libfftw3-dev gfortran
       - run: cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
       - run: cmake --build build-native --target eon-wave-replay -j2
       - run: build-native/eon-wave-replay results
