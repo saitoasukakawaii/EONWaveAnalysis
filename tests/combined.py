@@ -1,0 +1,97 @@
+"""Closed-form current-cycle forward wave over an exponential pressure tail."""
+import csv
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).resolve()
+n, tau, pout, ref, dt = 100, 1.25, 2000., 10000., .01
+z = 1060*5/.0004
+p = [800.*(1-math.cos(2*math.pi*i/n)) for i in range(n)]
+q = [v/z for v in p]
+tail = [8000.*math.exp(-i*dt/tau) for i in range(n)]
+header = ["t", "cycle", "root_mid_p", "root_mid_q", "left_mid_p", "left_mid_q"]
+full = [[i*dt, 4, pout+tail[i]+p[i], q[i], pout+tail[i]+p[i-10], q[i-10]/2] for i in range(n)]
+matched = [[i*dt, 4, ref+p[i], q[i], ref+p[i-10], q[i-10]/2] for i in range(n)]
+
+
+def write(path, rows, width=6):
+    with path.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(header[:width])
+        w.writerows(r[:width] for r in rows)
+
+
+def read(path):
+    with path.open() as f:
+        return list(csv.DictReader(f))
+
+
+def close(value, target, tol=1e-9):
+    assert math.isclose(float(value), target, abs_tol=tol, rel_tol=1e-10), (value, target)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    d = Path(tmp)
+    tree = Path(__file__).resolve().parents[1]/"examples"/"tree.csv"
+    write(d/"full", full)
+    write(d/"paired", matched)
+    hist = ["--history", str(tau), str(pout)]
+    pair = ["--matched", d/"paired", str(ref)]
+
+    def run(name, *args, error=None):
+        out = d/name
+        result = subprocess.run([exe, tree, d/"full", out, *args], text=True, capture_output=True)
+        if error:
+            assert result.returncode and error in result.stderr and not out.exists(), result
+        else:
+            assert not result.returncode, result.stderr
+        return out
+
+    out = run("combined", *hist, *pair)
+    h, c, w = [read(out/f) for f in ("history.csv", "conduit.csv", "windkessel3.csv")]
+    assert len(h) == len(c) == len(w) == 2*n
+    g = sum(q)/2/(sum(tail)+sum(p))
+    for k in range(2*n):
+        i = k % n
+        j = i if k < n else i-10
+        close(h[k]["history_pa"], pout+tail[i])
+        close(h[k]["older_pa"], tail[i]*math.exp(-1/tau))
+        close(h[k]["previous_pa"], tail[i]*(1-math.exp(-1/tau)))
+        close(h[k]["cycle_pa"], p[j])
+        close(h[k]["history_q_m3_s"], 0 if k < n else tail[i]*g, 1e-16)
+        close(w[k]["excess_pa"], p[j])
+        close(w[k]["reservoir_pa"], pout+tail[i])
+        for key in ("backward_pa", "vascular_pa", "cycle_peripheral_pa"):
+            close(c[k][key], 0)
+        close(c[k]["forward_pa"], p[j])
+        close(c[k]["cardiac_pa"], p[j])
+        di = (p[j]-p[j-1])**2/5300 if i else 0.
+        close(c[k]["di_W_m2"], di)
+        if k < n:
+            close(h[k]["cycle_di_W_m2"], di)
+            close(h[k]["cycle_dif_W_m2"], di)
+            close(h[k]["cycle_dib_W_m2"], 0)
+            close(h[k]["cycle_wi_W_m2_s2"], di/dt**2, 1e-7)
+        if i == 0:
+            close(h[k]["di_W_m2"], 0)
+            close(h[k]["cycle_di_W_m2"], 0)
+    out = run("fractional", "--w3", "--arrival", "left", ".105")
+    close(read(out/"windkessel3.csv")[n]["excess_pa"], (p[-10]+p[-11])/2)
+    out = run("only", *pair)
+    assert not (out/"history.csv").exists() and not read(out/"conduit.csv")[0]["cycle_peripheral_pa"]
+    out = run("smooth", *hist, "--smooth")
+    close(read(out/"history.csv")[0]["history_pa"], sum(full[i][2] for i in (-1, 0, 0, 1))/4)
+    run("tau", "--history", "0", "2000", error="tau")
+    run("lag", "--w3", "--arrival", "left", "1.1", error="arrival")
+    run("unknown", "--w3", "--arrival", "fork", ".1", error="unmeasured")
+    write(d/"paired", matched, 4)
+    run("missing", *pair, error="measured stations")
+    for j, reason in [(0, "times"), (1, "cycle"), (3, "inlet flow")]:
+        rows = [r.copy() for r in matched]
+        for i, r in enumerate(rows):
+            r[j] += (1 if j != 3 else 1e-6*(-1)**i)
+        write(d/"paired", rows)
+        run("bad"+str(j), *pair, "--smooth", error=reason)

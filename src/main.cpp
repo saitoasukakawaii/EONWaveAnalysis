@@ -1,3 +1,4 @@
+#include <eonwave/alastruey.hpp>
 #include <eonwave/impedance.hpp>
 #include <eonwave/pulse.hpp>
 #include <algorithm>
@@ -17,6 +18,7 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
+    "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
     "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
 using Row = std::vector<std::string>;
@@ -29,10 +31,16 @@ struct Pair {
 struct BeatData {
     std::optional<Beat> beat;
     std::string velocity_source;
+    Series inflow;
+    std::optional<unsigned> cycle;
 };
 using Beats = std::vector<BeatData>;
 struct Options {
-    bool beat=false;
+    bool beat=false, w3=false;
+    std::optional<History> history;
+    std::optional<std::string> matched;
+    double reference=0;
+    std::map<std::string,double> arrivals;
     bool network=false;
     std::vector<RCR> loads;
     double shoulder_window_s=0;
@@ -70,6 +78,17 @@ Options parse(int argc, char** argv) {
         else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
+        else if (key=="--history") o.history=History{number(next()),number(next())};
+        else if (key=="--w3") o.w3=true;
+        else if (key=="--matched") {
+            o.matched=next();
+            o.reference=number(next());
+        }
+        else if (key=="--arrival") {
+            auto id=next();
+            if (!o.arrivals.emplace(id,number(next())).second)
+                throw std::invalid_argument("duplicate arrival");
+        }
         else if (key=="--network") o.network=true;
         else if (key=="--rcr") {
             o.network=true;
@@ -79,6 +98,9 @@ Options parse(int argc, char** argv) {
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
+    if (o.history || o.matched) o.w3=true;
+    if (o.w3) o.beat=true;
+    if (!o.w3 && !o.arrivals.empty()) throw std::invalid_argument("--arrival needs W3 analysis");
     if (o.event_fraction && (!o.beat || *o.event_fraction<=0 || *o.event_fraction>1))
         throw std::invalid_argument("--events requires --beat and a fraction in (0,1]");
     if (!o.beat && o.shoulder_window_s!=0) throw std::invalid_argument("--shoulder-ms requires --beat");
@@ -193,6 +215,10 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
                                   in.index ? std::nullopt : o.rc);
         if (o.beat) {
             auto& entry=beats[in.index];
+            if (!in.index && o.matched) {
+                entry.inflow=in.flow;
+                entry.cycle=o.cycle?o.cycle:selected;
+            }
             entry.velocity_source=in.area ? "Q/A(t)" : "Q/Aref";
             entry.beat=analyze_beat(in.pressure,in.velocity,results[in.index]->dt,
                                     o.cfg.rho,tree[in.index].vessel.speed_m_s,o.cfg.smooth,o.shoulder_window_s);
@@ -579,12 +605,122 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
     pu.close();
 }
 
+using CombinedData = std::vector<std::optional<Combined>>;
+
+CombinedData combine(const Options& o,const std::vector<Station>& tree,
+                     const std::vector<Junction>& net,const Results& full,
+                     const Series& time,const Beats& beats) {
+    if (!o.w3) return {};
+    Results matched(tree.size());
+    if (o.matched) {
+        Series t;
+        Beats other(tree.size());
+        auto paired=o;
+        paired.rc.reset();
+        paired.pairs.clear();
+        matched=calculate(o.matched->c_str(),tree,paired,t,other);
+        if (time!=t || other.front().cycle!=beats.front().cycle)
+            throw std::invalid_argument("matched run needs identical times and cycle");
+        if (other.front().inflow!=beats.front().inflow)
+            throw std::invalid_argument("matched run needs identical raw inlet flow");
+        for (std::size_t i=0;i<tree.size();++i)
+            if (bool(matched[i])!=bool(full[i]))
+                throw std::invalid_argument("matched run needs identical measured stations");
+    }
+    CombinedData data(tree.size());
+    auto unused=o.arrivals;
+    for (std::size_t i=0;i<tree.size();++i) {
+        if (!full[i]) continue;
+        const auto& id=tree[i].id;
+        const double lag=unused.contains(id)?unused.at(id):net[i].one_way_s;
+        unused.erase(id);
+        Series u;
+        for (const auto& w:beats[i].beat->waves) u.push_back(w.u);
+        data[i]=decompose(*full.front(),*full[i],tree[i].vessel,o.cfg.rho,lag,i==0,
+                          o.history,matched[i]?&*matched[i]:nullptr,o.reference,u);
+    }
+    if (!unused.empty()) throw std::invalid_argument("unknown or unmeasured arrival station");
+    return data;
+}
+
+void combined_tables(const fs::path& dir,const Options& o,const std::vector<Station>& tree,
+                     const CombinedData& data,double dt,std::ostream& report) {
+    auto w=output(dir/"windkessel3.csv");
+    w<<"id,phase_s,arrival_s,arrival_source,reservoir_pa,excess_pa\n";
+    std::ofstream h,c;
+    report<<"\n## Combined analysis (Willemet and Alastruey, 2015)\n\n"
+            "One beat starting at aortic ejection. W3 excess uses inlet Zc times inlet Q "
+            "delayed by the supplied foot delay or the path sum of L/c. Fractional delays use "
+            "periodic linear interpolation, which can alter high-frequency gain and phase. "
+            "Timing bounds exclude uncertainty in this model delay. "
+            "Fractions are signed sample sums divided by the local pressure sum in this gauge. "
+            "Interval intensities use zero at onset, without wrapping.\n\n";
+    if (o.history) {
+        h=output(dir/"history.csv");
+        h<<"id,phase_s,history_pa,previous_pa,older_pa,cycle_pa,history_q_m3_s,cycle_q_m3_s,"
+           "di_W_m2,dif_W_m2,dib_W_m2,cycle_di_W_m2,cycle_dif_W_m2,cycle_dib_W_m2,"
+           "cycle_wi_W_m2_s2\n";
+        report<<"History uses a zero-inflow monoexponential approximation with tau = "
+              <<o.history->tau_s<<" s and Pout = "<<o.history->outflow_pa
+              <<" Pa. P(0) is the prepared inlet pressure. Terminal RCR flow derivative terms "
+                "are omitted. Previous and older exclude Pout and assume repeated cycles. "
+                "Historical velocity is zero at the inlet and Qhis/Aref downstream (Eq. 17).\n\n";
+    }
+    if (o.matched) {
+        c=output(dir/"conduit.csv");
+        c<<"id,phase_s,conduit_pa,conduit_q_m3_s,peripheral_pa,peripheral_q_m3_s,"
+           "forward_pa,backward_pa,cardiac_pa,vascular_pa,cardiac_q_m3_s,vascular_q_m3_s,"
+           "di_W_m2,dif_W_m2,dib_W_m2,cycle_peripheral_pa\n";
+        report<<"Matched pressure reference = "<<o.reference<<" Pa. Verify identical geometry "
+                "and inlet forcing, diastolic initialization and purely resistive Zc outlets. "
+                "The subtraction assumes linear superposition. Conduit WIA uses Qcon/Aref. "
+                "Cardiac and vascular terms use the W3 approximation.\n\n";
+    }
+    report<<"| Station | Delay (s) | Delay source | History / P | Last beat / P | Conduit / P |\n"
+            "|---|---:|---|---:|---:|---:|\n";
+    auto write=[](std::ostream& out,const Intensity& x) {
+        out<<','<<x.total<<','<<x.forward<<','<<x.backward;
+    };
+    for (std::size_t i=0;i<data.size();++i) {
+        if (!data[i]) continue;
+        const auto& x=*data[i];
+        const auto& id=tree[i].id;
+        const auto source=o.arrivals.contains(id)?"provided":"path";
+        report<<"| "<<id<<" | "<<x.arrival_s<<" | "<<source<<" | "<<x.history_fraction
+              <<" | "<<x.previous_fraction<<" | "<<x.conduit_fraction<<" |\n";
+        for (std::size_t k=0;k<x.excess_w3.size();++k) {
+            w<<id<<','<<k*dt<<','<<x.arrival_s<<','<<source<<','<<x.reservoir_w3[k]
+             <<','<<x.excess_w3[k]<<'\n';
+            if (o.history) {
+                const auto& a=x.history[k];
+                h<<id<<','<<k*dt<<','<<a.pressure<<','<<a.previous<<','<<a.older<<','
+                 <<a.cycle<<','<<a.flow<<','<<a.cycle_flow;
+                write(h,a.original);
+                write(h,a.corrected);
+                h<<','<<a.corrected.total/(dt*dt)<<'\n';
+            }
+            if (o.matched) {
+                const auto& a=x.conduit[k];
+                c<<id<<','<<k*dt<<','<<a.p<<','<<a.q<<','<<a.peripheral_p<<','<<a.peripheral_q
+                 <<','<<a.forward_p<<','<<a.backward_p<<','<<a.cardiac_p<<','<<a.vascular_p
+                 <<','<<a.cardiac_q<<','<<a.vascular_q;
+                write(c,a.intensity);
+                c<<','<<a.cycle_peripheral_p<<'\n';
+            }
+        }
+    }
+    w.close();
+    if (o.history) h.close();
+    if (o.matched) c.close();
+}
+
 void report(const fs::path& dir, const Options& o, const Series& time,
-            const std::vector<Station>& tree, const Results& results, const Beats& beats) {
+            const std::vector<Station>& tree, const Results& results, const Beats& beats,
+            const CombinedData& combined) {
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.4\n\n"
+    out<<"# EONWaveAnalysis 0.5\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";
@@ -650,6 +786,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
             out<<"- "<<load.id<<" RCR, Rp = "<<load.proximal<<" Pa s/m³, Rd = "
                <<load.distal<<" Pa s/m³, C = "<<load.compliance<<" m³/Pa\n";
     }
+    if (o.w3) combined_tables(dir,o,tree,combined,a.dt,out);
     if (o.beat) beat_tables(dir,o,tree,beats,out);
     out.close();
 }
@@ -665,6 +802,7 @@ int main(int argc, char** argv) {
         Series time;
         Beats beats(tree.size());
         auto results=calculate(argv[2],tree,opts,time,beats);
+        auto combined=combine(opts,tree,net,results,time,beats);
         std::vector<NetworkBin> bins;
         if (opts.network) {
             Series frequencies;
@@ -676,7 +814,7 @@ int main(int argc, char** argv) {
         export_tables(dir,tree,net,results,time,opts);
         if (opts.network) network_tables(dir,tree,results,bins);
         spacetime(dir,tree,net,results,time);
-        report(dir,opts,time,tree,results,beats);
+        report(dir,opts,time,tree,results,beats,combined);
         std::cout<<"Analyzed "<<time.size()<<" samples at "<<1/results.front()->dt
                  <<" Hz. Results in "<<dir<<'\n';
     } catch (const std::exception& e) {

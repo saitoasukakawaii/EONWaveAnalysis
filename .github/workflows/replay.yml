@@ -2,7 +2,7 @@ name: Native replay
 on:
   workflow_dispatch:
   push:
-    paths: ['native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
+    paths: ['src/main.cpp', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,9 @@ jobs:
       - run: cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
       - run: cmake --build build-native --target eon-wave-replay -j2
       - run: build-native/eon-wave-replay results
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+      - run: cmake --build build --target eon-wave -j2
+      - run: python3 native/check.py build/eon-wave results
       - uses: actions/upload-artifact@v4
         with:
           name: native-replay
