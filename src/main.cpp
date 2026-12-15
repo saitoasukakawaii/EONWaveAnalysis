@@ -340,8 +340,90 @@ void spacetime(const fs::path& dir, const std::vector<Station>& tree,
     out.close();
 }
 
+// Independent scales per station. Plot original sample coordinates and
+// interpolation-derived feet separately, with all numeric data in the CSVs.
+void pulse_plot(const fs::path& dir, const std::vector<Station>& tree, const Beats& data) {
+    auto svg=output(dir/"pulse.svg");
+    auto count=std::count_if(data.begin(),data.end(),[](auto& d){return d.beat.has_value();});
+    svg<<std::setprecision(7);
+    svg<<R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 )svg"<<100+count*266
+       <<R"svg(" font-family="sans-serif" font-size="14" fill="#20384b">
+<title>Pulse landmarks and pressure-velocity loops</title>
+<rect width="100%" height="100%" fill="#f7f9fa"/>
+<text x="30" y="35" font-size="22" font-weight="bold">Pulse landmarks</text>
+<text x="30" y="65">Pressure (Pa) vs. cycle time (s)</text>
+<text x="864" y="35" font-size="22" font-weight="bold">P–U loops</text>
+<text x="864" y="65">Pressure (Pa) vs. velocity (m/s)</text>
+<circle cx="330" cy="60" r="5" fill="#037968"/><text x="342" y="65">Foot</text>
+<circle cx="415" cy="60" r="5" fill="#b8392d"/><text x="427" y="65">Peak</text>
+<circle cx="500" cy="60" r="5" fill="#b67106"/><text x="512" y="65">Notch candidate</text>
+<circle cx="662" cy="60" r="5" fill="#6046a3"/><text x="674" y="65">P1 / P2</text>
+)svg";
+    int y=88;
+    for (std::size_t i=0; i<data.size(); ++i) {
+        if (!data[i].beat) continue;
+        auto& beat=*data[i].beat;
+        auto& p=beat.pressure;
+        auto& r=beat.pulse;
+        auto [umin,umax]=std::minmax_element(beat.waves.begin(),beat.waves.end(),
+            [](auto& a,auto& b){return a.u<b.u;});
+        auto x=[&](double t){return 110+650*t/r.period_s;};
+        auto height=[&](double v){return r.pp ? 205-148*(v-r.dbp)/r.pp : 131.;};
+        auto speed=[&](double u) {
+            return umax->u==umin->u ? 1010. : 865+290*(u-umin->u)/(umax->u-umin->u);
+        };
+        auto label=[&](double left,double top,const auto& text,const char* anchor="start") {
+            svg<<"<text x=\""<<left<<"\" y=\""<<top<<"\" text-anchor=\""<<anchor<<"\">"
+               <<text<<"</text>\n";
+        };
+        svg<<"<g transform=\"translate(0,"<<y<<")\">\n"
+              "<rect x=\"22\" width=\"1156\" height=\"253\" rx=\"8\" fill=\"white\"/>\n";
+        label(40,27,tree[i].id);
+        label(760,27,r.morphology,"end");
+        label(865,27,data[i].velocity_source);
+        for (int tick=0; tick<=2; ++tick) {
+            const int top=57+74*tick;
+            svg<<"<path d=\"M110 "<<top<<"h650 M865 "<<top<<"h290\" stroke=\"#dbe4ea\"/>\n";
+            if (r.pp || tick==1) label(98,top+5,r.sbp-tick*.5*r.pp,"end");
+        }
+        for (int tick=0; tick<=4; ++tick)
+            label(x(r.period_s*tick/4),233,r.period_s*tick/4,"middle");
+        if (umin->u==umax->u) label(1010,233,umin->u,"middle");
+        else {
+            label(865,233,umin->u);
+            label(1155,233,umax->u,"end");
+        }
+        for (bool loop:{false,true}) {
+            svg<<"<polyline stroke=\""<<(loop?"#327d83":"#1e527e")
+               <<"\" stroke-width=\"2\" fill=\"none\" points=\"";
+            for (std::size_t k=0; k<=p.size(); ++k) {
+                auto j=k%p.size();
+                svg<<(loop?speed(beat.waves[j].u):x(k*beat.dt))<<','<<height(p[j])<<' ';
+            }
+            svg<<"\"/>\n";
+        }
+        auto mark=[&](Scalar t,const char* color,const char* title,bool ring=false, Scalar level={}) {
+            if (!t) return;
+            double value=level.value_or(p[std::size_t(std::round(*t/beat.dt))%p.size()]);
+            svg<<"<circle cx=\""<<x(*t)<<"\" cy=\""<<height(value)<<"\" r=\""<<(ring?9:5)
+               <<"\" stroke=\""<<color<<"\" stroke-width=\"2\" fill=\""<<(ring?"none":color)
+               <<"\"><title>"<<title<<" at "<<*t<<" s, "<<value<<" Pa</title></circle>\n";
+        };
+        mark(r.foot_s,"#037968","Tangent foot",false,r.dbp);
+        mark(r.peak_s,"#b8392d","Peak");
+        mark(r.notch_s,"#b67106","Notch candidate");
+        mark(r.p1_s,"#6046a3","P1",true);
+        mark(r.p2_s,"#6046a3","P2",true);
+        svg<<"</g>\n";
+        y+=266;
+    }
+    svg<<"</svg>\n";
+    svg.close();
+}
+
 void beat_tables(const fs::path& dir, const Options& o, const std::vector<Station>& tree,
                  const Beats& data, std::ofstream& report) {
+    pulse_plot(dir,tree,data);
     auto pulse=output(dir/"pulse.csv"), pu=output(dir/"velocity_waves.csv"),
          times=output(dir/"transit.csv");
     pulse<<"id,period_s,hr_bpm,sbp_pa,dbp_pa,map_pa,pp_pa,max_dp_dt_pa_s,foot_s,peak_s,"
@@ -355,6 +437,7 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
              "Local speed estimates are diagnostics. The declared speed remains in both separations. "
              "Timings in pulse.csv are offsets from the first sample. "
              "AIx requires two resolved systolic peaks and one notch candidate.\n\n"
+             "![Pulse landmarks and pressure-velocity loops](pulse.svg)\n\n"
              "| Site | Velocity | PP (Pa) | Morphology | PU speed (m/s) | Sum of squares (m/s) |\n"
              "|---|---|---:|---|---:|---:|\n";
     Indices ids;

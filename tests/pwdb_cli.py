@@ -1,5 +1,6 @@
 """Exercise the importer and variable-area WIA with a tiny local PWDB layout."""
 import csv
+import json
 import math
 from pathlib import Path
 import subprocess
@@ -82,3 +83,30 @@ with tempfile.TemporaryDirectory() as d:
     onsets.write_text(onsets.read_text().replace(".05", ".051"))
     invoke(sys.executable, adapter, archive, "7", root/"bad.csv", *sites, "--onsets", onsets,
            error="off the sampling grid")
+
+    # Unequal site lengths must be explicit. A half-cycle apex at index 200
+    # on a 400-point grid reaches index 250 on the 500-point grid, then 275
+    # after the separate 50 ms onset correction.
+    onsets.write_text(onsets.read_text().replace(".051", ".05"))
+    unequal = root/"different.zip"
+    with zipfile.ZipFile(unequal, "w") as z:
+        for site, length in zip(sites, (500, 400)):
+            for channel in ("P", "U", "A"):
+                header = "Subject Number, " + ", ".join(f"pt{i+1}" for i in range(length))
+                levels = {"P": 100., "U": .15, "A": .0004}
+                values = [levels[channel]]*length
+                if channel == "P":
+                    values[length//2] += 10
+                z.writestr(f"PWs_{site}_{channel}.csv", header+"\n7,"+",".join(map(str, values))+"\n")
+    target = root/"regridded.csv"
+    cmd = [sys.executable, adapter, unequal, "7", target, *sites, "--onsets", onsets]
+    invoke(*cmd, error="Check periods")
+    assert not target.exists()
+    invoke(*cmd, "--resample-sites")
+    interpolated = read(target)
+    near(interpolated[275]["IliacBif_mid_p"], 110*133.33)
+    near(interpolated[274]["IliacBif_mid_p"], 102*133.33)
+    metadata = json.loads(Path(str(target)+".json").read_text())
+    assert metadata["sites"]["IliacBif"] == {
+        "original_samples": 400, "output_samples": 500, "phase_interpolation": "periodic_linear",
+        "onset_shift_samples": {"P": 25, "U": 25, "A": 25}}

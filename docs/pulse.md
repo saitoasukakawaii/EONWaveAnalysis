@@ -5,8 +5,11 @@
 `--beat` 表示选中的记录恰好是一个等间隔心动周期，末端不重复首样本。以 500 Hz、1 s 为例，时间为 0 到 0.998 s，共 500 点。若有多条周期编号，必须通过 `--cycle N` 选择一条。无编号时由调用者保证单周期条件。程序不对连续记录自动分搏。最少 16 点仅为计算下限，不能保证切迹等形态可辨。所有测点必须有共同的时间原点。
 
 ```sh
-./build/eon-wave examples/tree.csv build/signals.csv beat-results --cycle 1 --beat
+python3 examples/pulse.py > build/pulse.csv
+./build/eon-wave examples/tree.csv build/pulse.csv beat-results --cycle 1 --beat
 ```
+
+打开 `beat-results/report.md` 或 `pulse.svg` 可以检查波足、压力峰、切迹候选及 P–U 环。绿色点表示切线与舒张压的交点，可能位于压力曲线下方。示例采用合成波形，根部 PP 为 4000 Pa、AP 为 800 Pa、AIx 为 0.2。远端延迟 0.1 s，路径长 0.5 m，预计路径波速为 5 m/s。
 
 可用 C++ 接口 [analyze_beat 和 transit](../include/eonwave/pulse.hpp) 直接分析同步压力与速度。原始 P、U、采样间隔、密度和指定局部波速依次以 Pa、m/s、s、kg/m³ 和 m/s 输入。所有单周期时刻均相对本周期第一行。原有 `waves.csv` 的时间仍用输入绝对时间。
 
@@ -41,14 +44,16 @@
 从 [Zenodo 3275625](https://zenodo.org/records/3275625) 下载 `PWs_csv.zip` 和 `pwdb_onset_times.csv`。如需核对压力指标，再下载 `pwdb_pw_indices.csv`。无需解压或安装第三方 Python 库。
 
 ```sh
-python3 tools/pwdb.py PWs_csv.zip 1 build/subject1.csv AorticRoot IliacBif --onsets pwdb_onset_times.csv
+python3 tools/pwdb.py PWs_csv.zip 1 build/subject1.csv AorticRoot IliacBif --onsets pwdb_onset_times.csv --resample-sites
 ./build/eon-wave examples/pwdb_tree.csv build/subject1.csv subject1 --beat
 python3 tests/pwdb_reference.py build/eon-wave .
 ```
 
-转换器按 Subject Number 提取 P、U 和 A，去掉末尾的空值或 NaN 填充，拒绝内部缺失、非正面积和周期长度差异。按原始导出系数将压力乘 133.33 恢复为 Pa，流量由 m/s 与 m² 相乘得到。采样率固定为该版本 CSV 的 500 Hz。按各通道相对主动脉根部的起始时间向右循环移位，偏离整数采样格超过 0.01 个样本即报错。多测点必须提供起始时间表。单站点省略时保留局部周期起点。
+转换器按 Subject Number 提取 P、U 和 A，去掉末尾的空值或 NaN 填充，拒绝内部缺失、非正面积和同一测点的 P/U/A 长度差异。按原始导出系数将压力乘 133.33 恢复为 Pa，流量由 m/s 与 m² 相乘得到。采样率固定为该版本 CSV 的 500 Hz。按各通道相对主动脉根部的起始时间向右循环移位，偏离整数采样格超过 0.01 个样本即报错。多测点必须提供起始时间表。单站点省略时保留局部周期起点。
 
-示例拓扑中的管径、波速和距离为演示参数。研究时请按个体几何、模型或测量数据替换。外部回归脚本选取 1、730、1459、2188、2917、3646 号虚拟受试者，在主动脉根部和髂分叉处分别核对 SBP、DBP、MBP、PP，共 48 项。允许绝对误差 0.05 mmHg，覆盖两个 CSV 各自的取整。该验证范围不含切迹、AIx、波速、波强或临床准确性。
+不同测点的周期长度不一致时，默认拒绝合并。确认它们表示同一受试者的同一心动周期后，可用 `--resample-sites` 先按周期相位线性插值到首个测点的样本数，再恢复物理起始时间。与信号同目录的 `<output>.json` 记录每个测点的原始长度、输出长度、插值方法和通道平移量。该处理可能改变高频幅值和时延，不能用于推断不同心动周期之间的真实时间关系。
+
+示例拓扑中的管径、波速和距离为演示参数。研究时请按个体几何、模型或测量数据替换。外部回归脚本选取 1、730、1459、2188、2917、3646 号虚拟受试者，在主动脉根部和髂分叉处分别核对 SBP、DBP、MBP、PP，共 48 项。压力基准逐测点使用原始样本，不使用插值结果。双测点转换和联合运行单独检查。允许绝对误差 0.05 mmHg，覆盖两个 CSV 各自的取整。该验证范围不含切迹、AIx、波速、波强或临床准确性。
 
 ## 依据
 

@@ -88,3 +88,19 @@ with tempfile.TemporaryDirectory() as tmp:
     data.write_text("t,root_mid_p,root_mid_q\n0,1,0\n.1,2,1\n.21,3,1\n")
     run(tree, data, tmp / "bad", error="uniformly")
     assert not (tmp / "bad").exists()
+
+    with data.open("wb") as f:
+        subprocess.run([sys.executable, example / "pulse.py"], stdout=f, check=True)
+    beat = tmp / "beat"
+    run(tree, data, beat, "--beat")
+    a, b = rows(beat / "pulse.csv")
+    close(a["ap_pa"], 800)
+    close(b["aix_ratio"], .2)
+    close(a["notch_s"], .36)
+    path, = rows(beat / "transit.csv")
+    close(path["xcorr_pwv_m_s"], 5)
+    close(path["pp_ratio"], 1.1)
+    svg = ET.parse(beat / "pulse.svg")
+    assert len(svg.findall(".//{*}polyline")) == 4
+    assert len(svg.findall(".//{*}circle/{*}title")) == 10
+    assert "pulse.svg" in (beat / "report.md").read_text(encoding="utf8")
