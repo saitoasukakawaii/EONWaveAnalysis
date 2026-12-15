@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.3.0 LANGUAGES CXX)
-add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp)
+project(EONWaveAnalysis VERSION 0.4.0 LANGUAGES CXX)
+add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
 target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
 target_include_directories(WaveAnalysis PUBLIC
@@ -29,6 +29,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_test(NAME single_cycle COMMAND pulse-tests)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME impedance_network COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/network.py
+                     $<TARGET_FILE:eon-wave>)
             add_test(NAME cohort COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cohort.py
                      $<TARGET_FILE:eon-pwdb>)
             add_test(NAME pwdb_adapter COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pwdb_cli.py

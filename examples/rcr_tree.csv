@@ -1,0 +1,5 @@
+id,parent,length_m,area_m2,c_m_s,c_source,load_pa_s_m3
+root,,0,0.0004,5,synthetic,
+fork,root,0.25,0.0004,5,synthetic,
+left,fork,0.25,0.0002,5,synthetic,
+right,fork,0.375,0.0002,5,synthetic,26500000

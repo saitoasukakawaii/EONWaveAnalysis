@@ -1,3 +1,4 @@
+#include <eonwave/impedance.hpp>
 #include <eonwave/pulse.hpp>
 #include <algorithm>
 #include <charconv>
@@ -16,6 +17,7 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
+    "  [--network] [--rcr LEAF RP RD C] ...\n"
     "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
 using Row = std::vector<std::string>;
 using Indices = std::map<std::string,std::size_t>;
@@ -31,6 +33,8 @@ struct BeatData {
 using Beats = std::vector<BeatData>;
 struct Options {
     bool beat=false;
+    bool network=false;
+    std::vector<RCR> loads;
     double shoulder_window_s=0;
     Scalar event_fraction;
     std::vector<Pair> pairs;
@@ -66,6 +70,11 @@ Options parse(int argc, char** argv) {
         else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
+        else if (key=="--network") o.network=true;
+        else if (key=="--rcr") {
+            o.network=true;
+            o.loads.push_back({next(),number(next()),number(next()),number(next())});
+        }
         else if (key=="--rc")
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
@@ -216,6 +225,47 @@ void components(std::ostream& out, const std::optional<Complex>& v) {
         out<<v->real()<<','<<v->imag()<<','<<std::abs(*v)<<',';
         if (std::abs(*v)>0) out<<std::arg(*v);
     } else out<<",,,";
+}
+
+void network_tables(const fs::path& dir, const std::vector<Station>& tree,
+                    const Results& results, const std::vector<NetworkBin>& bins) {
+    auto out=output(dir/"network.csv"), root=output(dir/"reflections.csv");
+    out<<"id,hz,z_re,z_im,z_abs,z_rad,gamma_re,gamma_im,gamma_abs,gamma_rad,"
+         "pressure_gain_re,pressure_gain_im,pressure_gain_abs,pressure_gain_rad,"
+         "first_re,first_im,first_abs,first_rad,sensitivity_re,sensitivity_im,"
+         "sensitivity_abs,sensitivity_rad,z_error_abs,gamma_error_abs,gamma_phase_error_rad\n";
+    root<<"hz,total_re,total_im,total_abs,total_rad,first_re,first_im,first_abs,first_rad,"
+          "higher_re,higher_im,higher_abs,higher_rad\n";
+    for (std::size_t k=0;k<bins.size();++k) {
+        const auto& b=bins[k];
+        root<<b.hz;
+        for (auto value:{b.stations[0].reflection,b.first_sum,b.higher_orders}) {
+            root<<',';
+            components(root,value);
+        }
+        root<<'\n';
+        for (std::size_t i=0;i<tree.size();++i) {
+            auto& v=b.stations[i];
+            out<<tree[i].id<<','<<b.hz;
+            for (auto value:{v.impedance,v.reflection,v.pressure_gain,v.first_return,v.sensitivity}) {
+                out<<',';
+                components(out,value);
+            }
+            Scalar ze,ge,pe;
+            if (k && results[i]) {
+                auto& measured=results[i]->bins[k];
+                if (measured.zin) ze=std::abs(*measured.zin-v.impedance);
+                if (measured.reflection) {
+                    ge=std::abs(*measured.reflection-v.reflection);
+                    if (std::abs(*measured.reflection)>1e-12 && std::abs(v.reflection)>1e-12)
+                        pe=std::arg(*measured.reflection*std::conj(v.reflection));
+                }
+            }
+            out<<','<<ze<<','<<ge<<','<<pe<<'\n';
+        }
+    }
+    out.close();
+    root.close();
 }
 
 void export_tables(const fs::path& dir, const std::vector<Station>& tree,
@@ -534,7 +584,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.3\n\n"
+    out<<"# EONWaveAnalysis 0.4\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";
@@ -587,6 +637,19 @@ void report(const fs::path& dir, const Options& o, const Series& time,
            <<o.rc->resistance<<" Pa s/m³, C = "<<o.rc->compliance<<" m³/Pa, P∞ = "
            <<o.rc->asymptote_pa<<" Pa, initial reservoir pressure = "<<o.rc->initial_pa<<" Pa.\n";
     else out<<"Reservoir disabled. Supply --rc with independent parameters and root inflow.\n";
+    if (o.network) {
+        out<<"\n## Frequency-domain network\n\n"
+              "Lossless linear segments, real constant wave speeds, continuous pressure and "
+              "conserved flow at junctions. Network impedances are incremental and evaluated "
+              "at distal stations. DC measurement errors are omitted. Phase error is measured "
+              "minus modeled, wrapped in radians. Pressure gains refer to root incident pressure. "
+              "See network.csv and reflections.csv for complex single and repeated returns. "
+              "Sensitivity describes a local perturbation, not unique source attribution. "
+              "The separate sources.csv uses static loads only.\n\n";
+        for (auto& load:o.loads)
+            out<<"- "<<load.id<<" RCR, Rp = "<<load.proximal<<" Pa s/m³, Rd = "
+               <<load.distal<<" Pa s/m³, C = "<<load.compliance<<" m³/Pa\n";
+    }
     if (o.beat) beat_tables(dir,o,tree,beats,out);
     out.close();
 }
@@ -602,9 +665,16 @@ int main(int argc, char** argv) {
         Series time;
         Beats beats(tree.size());
         auto results=calculate(argv[2],tree,opts,time,beats);
+        std::vector<NetworkBin> bins;
+        if (opts.network) {
+            Series frequencies;
+            for (auto& b:results.front()->bins) frequencies.push_back(b.hz);
+            bins=network_spectrum(tree,frequencies,opts.loads,opts.cfg.rho);
+        }
         fs::path dir=argv[3];
         if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
         export_tables(dir,tree,net,results,time,opts);
+        if (opts.network) network_tables(dir,tree,results,bins);
         spacetime(dir,tree,net,results,time);
         report(dir,opts,time,tree,results,beats);
         std::cout<<"Analyzed "<<time.size()<<" samples at "<<1/results.front()->dt
