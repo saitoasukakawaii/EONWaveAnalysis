@@ -2,6 +2,12 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.5 基于 Alastruey 等工作的联合波分析
+
+- 用 `--history` 或 `--distributed` 分解既往心搏和本周期压力，比较原始与修正波强。后者使用正常射血和停止射血时的末端流量。
+- 用 `--w3` 计算波足对齐后的储库压力及超额压力。用 `--matched` 读入匹配末端的 1D 复算，分离外周、导管、心源和血管源分量。
+- [计算公式、数据规范及原生联算示例](docs/alastruey.md) · [EONCardio0D 和 EONCardio1D 验证任务](https://github.com/saitoasukakawaii/EONWaveAnalysis/actions/workflows/replay.yml)
+
 ## 0.4 频率相关负载与多次反射
 
 `--network` 计算有根树各站点的复阻抗、反射和压力增益。`--rcr ID Rp Rd C` 为指定末端配置三元 Windkessel 负载。新增 `network.csv` 和 `reflections.csv` 分别记录站点灵敏度、频域观测误差及根部首回波与高阶反射。详见[网络模型与验证](docs/network.md)。
