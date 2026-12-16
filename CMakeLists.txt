@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.13.0 LANGUAGES CXX)
+project(EONWaveAnalysis VERSION 0.14.0 LANGUAGES CXX)
 add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp src/lesion.cpp src/stenosis.cpp)
 target_sources(WaveAnalysis PRIVATE src/nonlinear.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
@@ -57,6 +57,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             add_test(NAME periodic COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/periodic.py
                      $<TARGET_FILE:eon-periodic> $<TARGET_FILE:eon-wave>)
             add_test(NAME wave_tracking COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tracking.py
+                     $<TARGET_FILE:eon-track>)
+            add_test(NAME reflections COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reflections.py
                      $<TARGET_FILE:eon-track>)
             add_test(NAME combined COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/combined.py
                      $<TARGET_FILE:eon-wave>)

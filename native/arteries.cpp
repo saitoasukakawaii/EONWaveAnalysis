@@ -45,9 +45,12 @@ network: []
         v["E"]=2*rho*c*c*.75/.1;
         if (id==1) { v["inlet"]="external"; z0=rho*c/area; }
         if (!r[8].empty()) {
-            if (number(r[8])!=0) throw std::invalid_argument("expected matched outlets");
+            // A real pressure reflection coefficient is a pure 0D load at
+            // the reference state. Use finite positive resistances only.
+            const auto gamma=number(r[8]);
+            if (std::abs(gamma)>=1) throw std::invalid_argument("outlet reflection must be in (-1,1)");
             v["outletType"]="external";
-            terminal.emplace(v["tn"].as<int>(),rho*c/area);
+            terminal.emplace(v["tn"].as<int>(),rho*c/area*((1+gamma)/(1-gamma)));
         }
         cfg["network"].push_back(v);
     }
@@ -62,6 +65,8 @@ network: []
     fs::path dir=argv[3];
     if (!fs::create_directories(dir)) throw std::runtime_error("output exists");
     auto input=output(dir/"incident.csv"),probe=output(dir/"probe.csv");
+    auto root=output(dir/"root.csv");
+    root<<"t,pb_pa\n";
     input<<"t,pf_pa\n";
     probe<<"t,p_pa,q_m3_s\n";
     std::cout<<"cells="<<cells<<" step_s="<<dt<<" cfl_limit_s="<<network.maxDt()<<std::endl;
@@ -74,6 +79,7 @@ network: []
         if (k%(10*refinement)) continue;
         const auto& face=trial.step.ports.at(inlet).fluxState;
         input<<t<<','<<.5*(face.pressure-pd-z0*face.outflow)<<'\n';
+        root<<t<<','<<.5*(face.pressure-pd+z0*face.outflow)<<'\n';
         const auto fields=network.committedFields();
         const auto& f=fields.at(26);
         auto m=f.area.size()/2;
@@ -82,6 +88,7 @@ network: []
         probe<<t<<','<<f.staticPressurePa.at(m)-pd<<','<<f.flow.at(m)<<'\n';
     }
     input.close();
+    root.close();
     probe.close();
     return 0;
 } catch (const std::exception& e) {

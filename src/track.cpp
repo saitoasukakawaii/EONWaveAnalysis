@@ -9,7 +9,7 @@ using namespace eon::wave::csv;
 namespace {
 constexpr auto usage=
     "eon-track graph.csv SOURCE_EDGE PROBE_EDGE FRACTION HORIZON_S NEW_DIR\n"
-    "  [--rho DENSITY] [--floor REL] [--limit N] [--via NODE] [--paths] [--drive incident.csv]\n";
+    "  [--rho DENSITY] [--floor REL] [--limit N] [--via NODE] [--paths] [--reflections] [--drive incident.csv]\n";
 
 std::vector<TrackEdge> graph(const char* path) {
     Csv csv(path);
@@ -50,6 +50,45 @@ Drive read_drive(const char* path,double horizon) {
             throw std::invalid_argument("nonuniform drive");
     return d;
 }
+
+void write_reflections(const fs::path& dir,const Trace& trace,const std::vector<TrackEdge>& edges,
+                       const Drive& drive) {
+    auto location=[&](int arc) -> std::string {
+        if (!arc) return ",,";
+        const auto& edge=edges[std::abs(arc)-1];
+        const auto& node=arc>0?edge.to:edge.from;
+        return node+","+edge.id+","+(arc>0?"forward":"backward");
+    };
+    auto impulse=output(dir/"reflections.csv");
+    impulse<<"order,node,incident_edge,incident_direction,delay_s,n_forward,n_backward,pf_gain,pb_gain\n";
+    std::ofstream signal;
+    if (!drive.p.empty()) {
+        signal=output(dir/"components.csv");
+        signal<<"order,node,incident_edge,incident_direction,t,pf_pa,pb_pa,p_pa,q_m3_s\n";
+    }
+    for (const auto& group:trace.groups) {
+        const auto key=std::to_string(group.order)+","+location(group.incident)+",";
+        for (const auto& a:group.arrivals)
+            impulse<<key<<a.delay_s<<','<<a.forward_count<<','<<a.backward_count<<','
+                   <<a.forward<<','<<a.backward<<'\n';
+        if (!drive.p.empty()) {
+            const auto y=convolve(group.arrivals,trace.probe_z,drive.p,drive.dt);
+            for (std::size_t i=0;i<drive.p.size();++i)
+                signal<<key<<drive.times[i]<<','<<y.pf[i]<<','<<y.pb[i]<<','
+                      <<y.pf[i]+y.pb[i]<<','<<y.q[i]<<'\n';
+        }
+    }
+    impulse.close();
+    if (signal.is_open()) signal.close();
+    if (trace.returns.empty()) return;
+    auto sites=output(dir/"returns.csv");
+    sites<<"node,incident_edge,incident_direction,distance_m,round_trip_s,outward_gain,inward_gain,"
+           "sensitivity,local_reflection,return_gain\n";
+    for (const auto& s:trace.returns)
+        sites<<location(s.incident)<<','<<s.distance_m<<','<<s.delay_s<<','<<s.outward<<','
+             <<s.inward<<','<<s.sensitivity()<<','<<s.reflection<<','<<s.gain()<<'\n';
+    sites.close();
+}
 }
 
 int main(int argc,char** argv) try {
@@ -64,6 +103,7 @@ int main(int argc,char** argv) try {
     for (int i=7;i<argc;++i) {
         std::string arg=argv[i];
         if (arg=="--paths") { paths=true; continue; }
+        if (arg=="--reflections") { o.reflections=true; continue; }
         if (++i>=argc) throw std::invalid_argument("missing option value");
         if (arg=="--via") o.via=argv[i];
         else if (arg=="--floor") o.floor=number(argv[i]);
@@ -86,6 +126,7 @@ int main(int argc,char** argv) try {
                <<a.backward<<','<<a.forward+a.backward<<','<<(a.forward-a.backward)/result.probe_z
                <<','<<a.via_count<<','<<a.via_forward<<','<<a.via_backward<<'\n';
     impulse.close();
+    if (o.reflections) write_reflections(dir,result,edges,input);
     if (paths) {
         auto path=output(dir/"paths.csv");
         path<<"delay_s,direction,p_gain,via,edges\n";
@@ -107,7 +148,8 @@ int main(int argc,char** argv) try {
     auto report=output(dir/"report.md");
     report<<"# Wave tracking\n\nAlastruey et al. (2009), doi:10.1007/s10665-009-9275-1. "
           <<"Linear, lossless, uniform vessels with real endpoint reflection coefficients. "
-          <<"Input is forward pressure at the start of edge "<<o.source<<". Probe at "<<o.fraction
+          <<"Input is the injected forward pressure at the start of edge "<<o.source
+          <<". Inlet reflections are added to this drive. Probe at "<<o.fraction
           <<" of edge "<<o.probe<<". Density "<<o.rho<<" kg/m^3, probe Zc "<<result.probe_z<<" Pa s/m^3.\n\n"
           <<"Horizon "<<o.horizon_s<<" s, absolute gain threshold "<<o.floor<<", path limit "<<o.max_paths
           <<". Launched "<<result.launched<<", pruned "<<result.pruned<<", maximum depth "<<result.depth
@@ -115,6 +157,16 @@ int main(int argc,char** argv) try {
             "threshold does not bound total error. Flow is positive along the probe edge.\n\n";
     if (o.via) report<<"Via node "<<*o.via<<" records paths visiting that node before crossing. "
                         "A path can visit several sites. These contributions overlap.\n\n";
+    if (o.reflections) {
+        report<<result.groups.size()<<" disjoint groups by count and last same-edge reflection. "
+                "Order zero includes all-transmission paths. Incident direction is relative to the CSV edge. "
+                "This is model attribution. Arrival time alone need not identify a unique site.\n\n";
+        if (result.returns.empty()) report<<"Cyclic graph. No unique downstream return map.\n\n";
+        else report<<result.outside_window<<" branches excluded by minimum return time. "
+                     "Direct round trips start at the probe and travel away from the source. "
+                     "They ignore pruning and horizon. Sensitivity is the pressure gain for a unit "
+                     "local reflector. It does not measure energy loss.\n\n";
+    }
     if (drive) report<<"Drive "<<1/input.dt<<" Hz, zero prehistory, no filter. Fractional delays use "
                        "linear interpolation, with frequency-dependent gain and phase error. "
                        "Input timing uncertainty unknown.\n\n";

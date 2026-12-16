@@ -4,6 +4,7 @@ import math
 import sys
 from pathlib import Path
 import subprocess
+from verify_returns import verify
 
 
 def read(path):
@@ -34,3 +35,4 @@ for ref in (1, 2):
     print(f"mesh={ref} pressure_L2={p[0]:.7g} flow_L2={q[0]:.7g} "
           f"pressure_peak_normalized_error={p[1]:.7g} flow_peak_normalized_error={q[1]:.7g}")
 assert all(fine < coarse and fine < .1 for coarse, fine in zip(*scores))
+verify(sys.argv[1], sys.argv[2], source, Path(sys.argv[3]))

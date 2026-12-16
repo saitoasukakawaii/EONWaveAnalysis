@@ -2,6 +2,16 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.14 反射位置、多次反射与末端负载验证
+
+`eon-track --reflections` 按反射次数、最后一次折返的节点和入射血管分解波形。树状网络另给出从测点到各下游节点的距离、往返时间及压力增益。方法沿用 [Alastruey 等（2009）](https://doi.org/10.1007/s10665-009-9275-1) 的时域传播与散射模型。
+
+在 55 段动脉模型中，将第 26 段的 0D 末端电阻从 Zc 提高到 3 Zc。相对独立的 1D 有限体积细网格解，只保留首个回波时，入口后向压力变化的相对 L² 误差为 60.86%。计入多次反射后为 **1.22%**。位置归因依赖已知网络和边界条件。
+
+[方法、复算与局限](docs/reflections.md) · [55 个反射位置](validation/returns55.csv) · [双网格误差](validation/returns-check.csv) · [逐点波形](validation/returns-paired.csv)
+
+![从主动脉根部看各分支的回波增益与改变第 26 段负载后的后向压差](validation/returns55.svg)
+
 ## 0.13 非线性波分离与原生 55 段联算
 
 `eon-wave --nonlinear` 根据瞬时截面积计算局部波速和特征线速度，分离压力、速度、流量及波强。增加 `--events .01` 可比较恒波速与变波速下的 FCW、FEW、BCW、BEW。依据 [Willemet 与 Alastruey（2015），式 2、4–9](https://pmc.ncbi.nlm.nih.gov/articles/PMC4286649/)。

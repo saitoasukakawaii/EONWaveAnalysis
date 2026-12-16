@@ -16,15 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: saitoasukakawaii/EONCardio1D
-          ref: 79abab57f39701199e73ad7dd7cf038dbd27a8d1
+          ref: 4381081507b197c83f1d2dac65d65d39d9007a11
           path: build-1d
       - uses: actions/checkout@v4
         with:
           repository: saitoasukakawaii/EONCardio0D
           ref: c0bc32cd84452443c955c084ec110c107826c5c1
           path: build-0d
-      - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libeigen3-dev libmuparser-dev libfftw3-dev gfortran
-      - run: cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
+      - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev
+      - run: cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_LEGACY_SST=OFF -DUSE_OpenMP=OFF -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
       - run: cmake --build build-native --target eon-wave-replay eon-wave-arteries -j2
       - run: build-native/eon-wave-replay results
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF

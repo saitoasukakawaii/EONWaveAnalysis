@@ -46,15 +46,15 @@ t,id,rp,rd,c,q,zero_q,zero_next_q
 
 ## 原生 0D 与 1D 联算
 
-默认构建不需要求解器。原生驱动使用 [EONCardio1D](https://github.com/saitoasukakawaii/EONCardio1D/tree/79abab57f39701199e73ad7dd7cf038dbd27a8d1) 的弹性分叉及 RCR 接口，另用 [EONCardio0D](https://github.com/saitoasukakawaii/EONCardio0D/tree/c0bc32cd84452443c955c084ec110c107826c5c1) 的 RK4 网络独立计算零入流 RC 衰减。后者接口采用 mmHg、mL、s，驱动显式换算为 SI。
+默认构建不需要求解器。原生驱动使用 [EONCardio1D](https://github.com/saitoasukakawaii/EONCardio1D/tree/4381081507b197c83f1d2dac65d65d39d9007a11) 的弹性分叉及 RCR 接口，另用 [EONCardio0D](https://github.com/saitoasukakawaii/EONCardio0D/tree/c0bc32cd84452443c955c084ec110c107826c5c1) 的 RK4 网络独立计算零入流 RC 衰减。后者接口采用 mmHg、mL、s，驱动显式换算为 SI。下方历史分叉基准采用 [1D 旧版 79abab5](https://github.com/saitoasukakawaii/EONCardio1D/tree/79abab57f39701199e73ad7dd7cf038dbd27a8d1)。
 
-在 Ubuntu 24.04 上准备 C++20、CMake、Python 3、pkg-config、gfortran、FFTW3、yaml-cpp、Eigen 和 muparser 开发包。把两个固定版本的仓库放在本仓库同级目录，执行下列命令。
+在 Ubuntu 24.04 上准备 C++20、CMake、Python 3 和 yaml-cpp 开发包。把两个固定版本的仓库放在本仓库同级目录，执行下列命令。
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
-cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release \
+cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_LEGACY_SST=OFF -DUSE_OpenMP=OFF \
   -DEONCARDIO1D_SOURCE_DIR="$PWD/../EONCardio1D" \
   -DEONCARDIO0D_SOURCE_DIR="$PWD/../EONCardio0D"
 cmake --build build-native --target eon-wave-replay -j2
