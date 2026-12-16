@@ -15,7 +15,7 @@ template<class T=double> T number(const std::string& value) {
     T v{};
     auto end=value.data()+value.size();
     auto [p,ec]=std::from_chars(value.data(),end,v);
-    if (ec!=std::errc{} || p!=end || !std::isfinite(v))
+    if (ec!=std::errc{} || p!=end || !std::isfinite(static_cast<double>(v)))
         throw std::invalid_argument("invalid number: "+value);
     return v;
 }
