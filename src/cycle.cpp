@@ -9,7 +9,7 @@ using namespace eon::wave;
 using namespace eon::wave::csv;
 namespace {
 constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal|pure|explicit\n"
-    "  [--wall-time S] [--walls FILE.csv] [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
+    "  [--area] [--wall-time S] [--walls FILE.csv] [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
 
 void walls(const char* path,LinearModel& model) {
     Csv csv(path);
@@ -42,19 +42,23 @@ void propagation(const fs::path& dir,const PeriodicSolution& sol,const std::vect
 }
 
 void signals(const fs::path& path,const PeriodicSolution& sol,const std::vector<Station>& tree,
-             const Series& t) {
+             const Series& t,const std::vector<Series>& areas) {
     auto stream=output(path);
     stream<<"t";
     std::vector<std::pair<Series,Series>> fields;
     for (std::size_t i=0;i<tree.size();++i) {
         auto id=i?"m"+tree[i].id:"root";
         stream<<','<<id<<"_mid_p,"<<id<<"_mid_q";
+        if (!areas.empty()) stream<<','<<id<<"_mid_area";
         fields.push_back(sol.signals(i));
     }
     stream<<'\n';
     for (std::size_t j=0;j<t.size();++j) {
         stream<<t[j];
-        for (const auto& x:fields) stream<<','<<x.first[j]<<','<<x.second[j];
+        for (std::size_t i=0;i<fields.size();++i) {
+            stream<<','<<fields[i].first[j]<<','<<fields[i].second[j];
+            if (!areas.empty()) stream<<','<<areas[i][j];
+        }
         stream<<'\n';
     }
     stream.close();
@@ -131,9 +135,11 @@ int main(int argc,char** argv) try {
     if (argc<5) {std::cerr<<usage;return 2;}
     LinearModel model;
     unsigned bins=64,beats=0,steps=16;
+    bool area=false;
     std::string mode;
-    for (int i=5;i<argc;i+=2) {
+    for (int i=5;i<argc;++i) {
         std::string arg=argv[i];
+        if (arg=="--area") {area=true;continue;}
         if (i+1==argc) throw std::invalid_argument("missing option value");
         if (arg=="--rho") model.rho=number(argv[i+1]);
         else if (arg=="--wall-time") model.wall_time_s=number(argv[i+1]);
@@ -146,6 +152,7 @@ int main(int argc,char** argv) try {
         else if (arg=="--bins") bins=number<unsigned>(argv[i+1]);
         else if (arg=="--resistance") mode=argv[i+1];
         else throw std::invalid_argument("unknown option "+arg);
+        ++i;
     }
     if (mode!="total" && mode!="distal" && mode!="pure" && mode!="explicit")
         throw std::invalid_argument("specify --resistance total, distal, pure or explicit");
@@ -190,13 +197,18 @@ int main(int argc,char** argv) try {
         }
     }
     const auto matched=solve_periodic(control,{},q,dt,bins,model);
+    std::vector<Series> full_areas,matched_areas;
+    if (area) for (std::size_t i=0;i<tree.size();++i) {
+        full_areas.push_back(full.midpoint_area(i));
+        matched_areas.push_back(matched.midpoint_area(i));
+    }
     std::optional<CharacteristicTree> transient;
     if (beats) transient.emplace(tree,loads,dt/steps,model.rho,model.outflow_pa);
     if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
     if (transient) replay(dir,std::move(*transient),beats,steps,tree,loads,times,q);
     topology(dir,tree);
-    signals(dir/"full.csv",full,tree,times);
-    signals(dir/"matched.csv",matched,tree,times);
+    signals(dir/"full.csv",full,tree,times,full_areas);
+    signals(dir/"matched.csv",matched,tree,times,matched_areas);
     auto spectrum=output(dir/"harmonics.csv");
     spectrum<<"hz,id,p_mid_re,p_mid_im,q_mid_re,q_mid_im,p_end_re,p_end_im,q_end_re,q_end_im,zin_re,zin_im\n";
     for (auto& b:full.bins) for (std::size_t i=0;i<tree.size();++i) {
@@ -243,6 +255,9 @@ int main(int argc,char** argv) try {
           <<"Half-open period "<<times.size()*dt<<" s, "<<1/dt<<" Hz. Rectangular DFT "
             "retains DC and "<<bins<<" positive harmonics. No added phase on retained "
             "harmonics. Truncation can cause ringing. No acquisition timing bound supplied.\n";
+    if (area) report<<"\nIn full.csv and matched.csv, instantaneous area (m^2) is synthesized "
+                      "from the linear wall law with reference area as the local mean. "
+                      "Speed estimates based on these areas are model consistency checks.\n";
     if (beats) report<<"\nStarted at rest for "<<beats<<" beats. Then repeated one driven beat "
                       "or paused two ejections from the same state. Time step "<<dt/steps
                     <<" s. Time-domain input uses the original samples, with linear interpolation. "

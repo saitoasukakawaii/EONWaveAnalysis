@@ -2,7 +2,7 @@ name: Native replay
 on:
   workflow_dispatch:
   push:
-    paths: ['src/main.cpp', 'src/tracking.cpp', 'src/track.cpp', 'src/csv.hpp', 'include/eonwave/tracking.hpp', 'examples/alastruey2009/**', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
+    paths: ['src/main.cpp', 'src/pulse.cpp', 'include/eonwave/pulse.hpp', 'src/tracking.cpp', 'src/track.cpp', 'src/csv.hpp', 'include/eonwave/tracking.hpp', 'examples/alastruey2009/**', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
 permissions:
   contents: read
 jobs:

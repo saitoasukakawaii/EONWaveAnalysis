@@ -77,6 +77,24 @@ with tempfile.TemporaryDirectory() as tmp:
                 delayed = q0*(1-math.cos(omega*(i/n-length/2/speed)))
                 close(float(r["m1_mid_p"]), 1200+z*delayed)
                 close(float(r["m1_mid_q"]), delayed)
+    case = run("area", *args, "--area")
+    assert "root_mid_area" not in rows(d/"loss0"/"full.csv")[0]
+    for name in ["full", "matched"]:
+        fields = rows(case/(name+".csv"))
+        for site in ["root", "m1"]:
+            avg = math.fsum(float(r[site+"_mid_p"]) for r in fields)/n
+            for row in fields:
+                close(float(row[site+"_mid_area"]), area+capacitance*(float(row[site+"_mid_p"])-avg))
+        subprocess.run([analysis, case/"tree.csv", case/(name+".csv"), case/name,
+                        "--beat", "--rho", "1050"], check=True)
+        speeds = rows(case/name/"local_speed.csv")
+        assert len(speeds) == 2
+        for row in speeds:
+            assert row["velocity_source"] == "Q/A(t)"
+            close(float(row["c_declared_m_s"]), speed)
+            close(float(row["d2p_cycle_r2"]), 1.)
+            if name == "matched":
+                close(float(row["c_qa_m_s"]), speed)
     dest = run("transient", *args, "--cycles", "5", "--substeps", "5")
     assert len(rows(dest/"arrest.csv")) == 2*n
     for r in rows(dest/"arrest.csv"):
@@ -87,6 +105,9 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([analysis, dest/"tree.csv", dest/"driven.csv", dest/"combined",
                     "--rho", "1050", "--distributed", dest/"terminal.csv", ct, "1200"], check=True)
     assert len(rows(dest/"combined"/"history.csv")) == 2*n
+    for row in rows(dest/"combined"/"local_speed.csv"):
+        assert row["velocity_source"] == "Q/Aref"
+        assert not any(row[key] for key in ("c_lndu_m_s", "c_qa_m_s", "c_d2p_m_s", "c_d2p_cycle_m_s"))
     run("sampling", *args, "--cycles", "1", "--substeps", "0", error="substeps")
     run("viscous", *args, "--mu", ".004", "--cycles", "1", error="zero viscosity")
     run("wall", *args, "--wall-time", ".0025", "--cycles", "1", error="elastic walls")
@@ -95,3 +116,6 @@ with tempfile.TemporaryDirectory() as tmp:
     run("backwards", *args, "--mu", "-.004", error="invalid periodic")
     loads.write_text("id,r_pa_s_m3,c_m3_pa\n1,1e6,1e-9\n")
     run("negative", "--bins", "1", "--resistance", "total", error="RCR")
+    inflow.write_text("t,q_m3_s\n"+"".join(
+        f"{i/n},{.003*math.cos(omega*i/n)}\n" for i in range(n)))
+    run("collapse", *args, "--area", error="invalid area")

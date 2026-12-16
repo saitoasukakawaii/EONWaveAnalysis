@@ -1,5 +1,7 @@
 # 55 段动脉的整周期、启动与停流
 
+增加 `--area` 后，`full.csv` 与 `matched.csv` 同步输出线性管壁的瞬时面积。详见[面积基准、黏弹性相位与局部波速](local-speed.md)。
+
 依据 [Alastruey 等（2009），第 2–3 节](https://doi.org/10.1007/s10665-009-9275-1) 实现。可对照[原文](https://kparker.bg-research.cc.ic.ac.uk/wave_intensity_web/pubs/Alastruey_JEngMath_2009.pdf)的图 1、图 3–5、表 1–2 和式 4–5、17–19、24。求解器位于 EONWaveAnalysis，使用线性 1D 血管与 0D RCR 负载。原有的 [EONCardio1D 非线性有限体积对照](tracking.md) 单独保留。
 
 ![整周期的导管和外周分量、启动和停止射血](../validation/periodic55.svg)

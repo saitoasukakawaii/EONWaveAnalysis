@@ -18,6 +18,8 @@ struct Pulse {
     std::string morphology;
     std::string foot_method = "unresolved";
     Augmentation candidate; // exploratory, separate from strict two-peak result
+    std::size_t pu_start{}; // first sample modulo beat length, if pu_points > 0
+    Scalar early_wi_ratio; // sum |dI-| / sum dI+ inside the PU window
 };
 
 struct VelocityWave {
@@ -25,11 +27,23 @@ struct VelocityWave {
     double intensity, forward, backward; // interval dP*dU, W/m²
 };
 
+struct LoopFit {
+    Scalar speed_m_s, r2;
+};
+
+struct AreaLoops {
+    LoopFit ln_du, qa; // same sample window as PU
+    LoopFit d2p, d2p_cycle; // late diastole and full-cycle elastic comparison
+    Scalar mean_pu_ln_du;
+    std::size_t late_start{}, late_points{};
+};
+
 struct Beat {
     Pulse pulse;
     Series pressure;
     std::vector<VelocityWave> waves;
     double dt{};
+    std::optional<AreaLoops> area_loops{};
 };
 
 // Pressure in Pa, dt in seconds. A positive window enables an additional
@@ -42,6 +56,12 @@ Pulse analyze_pressure(std::span<const double> pressure, double dt,
 Beat analyze_beat(std::span<const double> pressure, std::span<const double> velocity,
                   double dt, double rho, double speed_m_s, bool smooth=false,
                   double shoulder_window_s=0);
+
+// Simultaneous P, Q and time-varying A (Pa, m^3/s, m^2). U = Q/A before
+// filtering. Loop estimates are diagnostics and do not set the wave impedance.
+Beat analyze_flow_beat(std::span<const double> pressure, std::span<const double> flow,
+                       std::span<const double> area, double dt, double rho,
+                       double speed_m_s, bool smooth=false, double shoulder_window_s=0);
 
 struct WaveEvent {
     std::string type; // FCW, FEW, BCW or BEW

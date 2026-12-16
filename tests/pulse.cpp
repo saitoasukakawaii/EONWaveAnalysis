@@ -53,12 +53,14 @@ void landmarks() {
     near(r.c_sos.value(),5);
     near(r.c_pu.value(),5);
     near(r.pu_r2.value(),1);
+    near(r.early_wi_ratio.value(),0);
     for (auto& v:beat.waves) {
         near(v.dp_backward,0);
         near(v.intensity,v.forward+v.backward);
     }
     auto backward=analyze_signal(p,-1);
     check(!backward.pulse.c_pu,"reject negative slope");
+    check(!backward.pulse.early_wi_ratio,"suppress vanishing forward denominator");
     for (auto& v:backward.waves) near(v.dp_forward,0);
     auto no_velocity=analyze_beat(p,Series(500,0),dt,1060,5);
     check(!no_velocity.pulse.c_sos && !no_velocity.pulse.c_pu,"zero velocity");
@@ -69,6 +71,55 @@ void landmarks() {
     for (int i=25;i<=115;++i) p[i]=10000+(i-25)*4000./90;
     auto single=analyze_signal(p);
     check(!single.pulse.aix && single.pulse.notch_s,"unresolved pair");
+}
+
+void area_loops() {
+    auto p=pulse();
+    const double rho=1050,c=5,area=2e-4;
+    Series a,q;
+    for (double v:p) {
+        double u=(v-10000)/(rho*c);
+        a.push_back(area*std::exp(u/c));
+        q.push_back(u*a.back());
+    }
+    auto b=analyze_flow_beat(p,q,a,dt,rho,7);
+    near(b.pulse.c_pu.value(),c);
+    near(b.pulse.early_wi_ratio.value(),std::pow((7-c)/(7+c),2));
+    near(b.area_loops->ln_du.speed_m_s.value(),c);
+    near(b.area_loops->mean_pu_ln_du.value(),c);
+    // The supplied speed (7), not the estimated one (5), sets separation.
+    near(b.waves[40].dp_backward,.5*(p[40]-p[39])*(1-7/c));
+    double mean_radius=0;
+    for (std::size_t i=0;i<p.size();++i) {
+        a[i]=area*(1+(p[i]-10000)/(rho*c*c));
+        q[i]=c*(a[i]-area);
+        mean_radius+=std::sqrt(a[i])/p.size();
+    }
+    const double expected=c*mean_radius/std::sqrt(area);
+    for (auto* x:{&a,&q,&p}) std::rotate(x->begin(),x->begin()+40,x->end());
+    for (bool smooth:{false,true}) {
+        b=analyze_flow_beat(p,q,a,dt,rho,c,smooth);
+        const auto& fit=b.area_loops.value();
+        check(b.pulse.pu_start+b.pulse.pu_points>p.size(),"PU window crosses zero");
+        near(fit.qa.speed_m_s.value(),c);
+        near(fit.qa.r2.value(),1);
+        near(fit.d2p.speed_m_s.value(),expected,1e-6);
+        near(fit.d2p_cycle.speed_m_s.value(),expected,1e-6);
+    }
+    for (double& x:q) x=-x;
+    auto reverse=analyze_flow_beat(p,q,a,dt,rho,c).area_loops.value();
+    check(!reverse.qa.speed_m_s && !reverse.ln_du.speed_m_s && !reverse.mean_pu_ln_du,
+          "negative slopes must not yield speeds");
+    near(reverse.d2p.speed_m_s.value(),expected);
+    auto constant=analyze_flow_beat(p,q,Series(p.size(),area),dt,rho,c).area_loops.value();
+    check(!constant.qa.speed_m_s && !constant.ln_du.speed_m_s && !constant.d2p.speed_m_s
+          && !constant.d2p_cycle.speed_m_s,"constant area cannot resolve a loop");
+    for (auto bad:{Series(7,area),Series(p.size(),0.),Series(p.size(),-area)}) {
+        try {
+            (void)analyze_flow_beat(p,q,bad,dt,rho,c);
+            throw std::runtime_error("bad area accepted");
+        } catch (const std::invalid_argument&) {}
+    }
 }
 
 void pressure_only() {
@@ -180,6 +231,7 @@ void delays() {
 } // namespace
 int main() {
     landmarks();
+    area_loops();
     pressure_only();
     events();
     retry_foot();

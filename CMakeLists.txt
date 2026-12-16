@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.11.0 LANGUAGES CXX)
+project(EONWaveAnalysis VERSION 0.12.0 LANGUAGES CXX)
 add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp src/lesion.cpp src/stenosis.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
 target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
@@ -15,6 +15,7 @@ target_link_libraries(eon-periodic PRIVATE EON::WaveAnalysis)
 add_executable(eon-track src/track.cpp)
 target_link_libraries(eon-track PRIVATE EON::WaveAnalysis)
 add_executable(eon-wave src/main.cpp)
+target_compile_definitions(eon-wave PRIVATE EONWAVE_VERSION="${PROJECT_VERSION}")
 target_link_libraries(eon-wave PRIVATE EON::WaveAnalysis)
 add_executable(eon-pwdb src/batch.cpp)
 target_link_libraries(eon-pwdb PRIVATE EON::WaveAnalysis)
@@ -40,6 +41,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_test(NAME single_cycle COMMAND pulse-tests)
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME local_speed_55 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_speed.py
+                     $<TARGET_FILE:eon-periodic> $<TARGET_FILE:eon-wave>)
             add_test(NAME stenosis_cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/stenosis_cli.py
                      $<TARGET_FILE:eon-heart> $<TARGET_FILE:eon-lesion>)
             add_test(NAME lesion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lesion.py

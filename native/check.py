@@ -26,6 +26,41 @@ assert len(full) == len(matched) == len(zero) == len(history) == 400
 error = max(abs(float(h["history_pa"])-float(z["p_pa"])) for h, z in zip(history, zero))
 print(f"0D_RK4_vs_history_max_abs_pa={error:.10g}, tau_s={tau}")
 assert error < 1e-6
+
+# Compare against the nonlinear tube law at the mean area (Alastruey
+# 2011, Eq. 2). This differs slightly from the zero-strain tree speed.
+geometry = {r["id"]: r for r in read(directory / "tree.csv")}
+speeds = read(out / "local_speed.csv")
+assert [r["id"] for r in speeds] == ["root", "left", "right"]
+for r in speeds:
+    site = r["id"]
+    a0 = float(geometry[site]["area_m2"])
+    c0 = float(geometry[site]["c_m_s"])
+    a = [float(x[site+"_mid_area"]) for x in full]
+    c = c0*(math.fsum(a)/(len(a)*a0))**.25
+    r["c_mean_area_m_s"] = c
+    for x, area in zip(full, a):
+        p = float(pout)+2*1060*c0*c0*(math.sqrt(area/a0)-1)
+        assert abs(p-float(x[site+"_mid_p"])) < 1e-6
+    for method in ("pu", "sos", "lndu", "qa", "pu_lndu_mean", "d2p", "d2p_cycle"):
+        assert 0 < float(r["c_"+method+"_m_s"]) < math.inf
+    assert abs(float(r["c_d2p_m_s"])-c) < .02
+    assert abs(float(r["c_d2p_cycle_m_s"])-c) < .02
+    first = round(float(r["early_start_s"])/.002)
+    last = first + int(r["early_points"])
+    intervals = [i % len(a) for i in range(first+1, last)]
+    pressure = [float(x[site+"_mid_p"]) for x in full]
+    velocity = [float(x[site+"_mid_q"])/area for x, area in zip(full, a)]
+    def intensity(sign):
+        return math.fsum((pressure[i]-pressure[i-1]+sign*1060*c0*(velocity[i]-velocity[i-1]))**2
+                         for i in intervals)
+    assert math.isclose(float(r["early_wi_ratio"]), intensity(-1)/intensity(1), rel_tol=1e-9)
+    print(f"{site} c(mean A)={c:.6g} late D2P={float(r['c_d2p_m_s']):.6g} m/s")
+with (directory / "native-speed.csv").open("w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=speeds[0].keys(), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(speeds)
+
 for site in ("root", "left", "right"):
     p, q = site + "_mid_p", site + "_mid_q"
     result = read(out / "conduit.csv", site)

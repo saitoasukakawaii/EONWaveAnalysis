@@ -2,6 +2,16 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.12 局部波速和早期反射
+
+按 [Alastruey（2011），式 4–9](https://pmc.ncbi.nlm.nih.gov/articles/PMC3111821/) 比较 PU、平方和、lnDU、QA 和 D²P 五种局部波速估计。`eon-wave --beat` 新增 `local_speed.csv`，记录拟合窗口、R²、PU 与 lnDU 的均值和早期后向／前向波强比。原有分波继续使用给定波速。
+
+`eon-periodic --area` 可从 1D 管壁和 0D 末端联算结果输出瞬时截面积。在 55 段弹性树的第 10 段中点，将 RCR 末端换成特征电阻后，早期波强比从 29.64% 降至 1.65%，PU 估计从 46.70 降至 18.50 m/s。模型参考值为 14.30 m/s。两次拟合的 R² 都超过 0.997。
+
+[方法与复算](docs/local-speed.md) · [55 段误差及覆盖率](validation/speed55.csv) · [第 10、27 段对照](validation/speed-sites.csv) · [原生非线性分叉](validation/native-speed.csv)
+
+![局部波速、早期波强比、共同测点误差和原生分叉对照](validation/speed.svg)
+
 ## 0.11 狭窄与心脏、动脉波的双向耦合
 
 `eon-heart --stenoses` 将有符号非线性压降接入 0D 心脏和 1D 分叉节点。可同时分析多处狭窄、反流、局部耗散及上下游波形。`eon-lesion --stenosis` 用给定近端流量估算压降。采用 Jin 与 Alastruey（2021）的经验系数，集总近似在 11 组公开颈动脉算例中均低估平均压降。
@@ -75,6 +85,7 @@
 | `pulse.svg` | 逐测点压力波形、切线波足、峰值、切迹候选、P1/P2 和压力–速度环 |
 | `pulse.csv` | SBP、DBP、平均压、脉压、最大升压速率、波足、收缩峰、切迹候选、可分辨的 P1/P2、AP、AIx，以及 PU 环和平方和法局部波速 |
 | `velocity_waves.csv` | 独立的压力–速度分离和增量波强。优先使用瞬时面积计算速度，缺少面积时使用参考面积 |
+| `local_speed.csv` | 五种局部波速、PU 与 lnDU 的均值、拟合窗口、R² 和早期波强比。面积相关列需要瞬时面积 |
 | `transit.csv` | 波足和互相关两种时延、路径波速、脉压放大比。支持用 `--pair UP DOWN METRES` 指定跨分支有效距离 |
 
 ![合成双峰波形与压力–速度环](examples/pulse.svg)

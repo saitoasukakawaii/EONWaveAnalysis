@@ -1,4 +1,5 @@
 #include <eonwave/periodic.hpp>
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -61,6 +62,8 @@ PeriodicSolution solve_periodic(std::span<const Station> tree,std::span<const RC
     for (std::size_t i=1;i<n;++i)
         if (!branch[i] && !terminals[i] && !(tree[i].load.value_or(0)>0))
             throw std::invalid_argument("missing terminal resistance");
+    const bool single_inlet=std::count_if(tree.begin()+1,tree.end(),
+        [](const Station& s){return s.parent==0;})==1;
     PeriodicSolution out{dt,count,{}};
     for (std::size_t h=0;h<=harmonics;++h) {
         const double hz=h/(count*dt),w=2*pi*hz;
@@ -100,6 +103,16 @@ PeriodicSolution solve_periodic(std::span<const Station> tree,std::span<const RC
             x.mid_q=finite(x.mid_p/b[i].zin);
             x.p=finite(x.mid_p*b[i].gain);
             x.q=finite(x.p/dist[i]);
+            // Linearized wall around the local cycle mean. The inlet
+            // inherits the first segment's wall, including its override.
+            const auto& v=tree[i].vessel;
+            auto area=[&](Complex pressure) {
+                if (!h) return Complex{v.area_m2};
+                const double ca=v.area_m2/(model.rho*v.speed_m_s*v.speed_m_s);
+                return finite(ca*pressure/Complex{1.,w*tau[i]});
+            };
+            x.mid_area=area(x.mid_p);
+            if (i==1 && single_inlet) f.front().mid_area=area(f.front().p);
         }
         if (!h) for (auto& x:f) {
             x.p=finite(x.p+model.outflow_pa);
@@ -122,5 +135,18 @@ std::pair<Series,Series> PeriodicSolution::signals(std::size_t station,bool midp
     }
     for (std::size_t j=0;j<samples;++j) finite({p[j],q[j]});
     return {std::move(p),std::move(q)};
+}
+
+Series PeriodicSolution::midpoint_area(std::size_t station) const {
+    Series a(samples);
+    for (std::size_t h=0;h<bins.size();++h) {
+        const auto& value=bins[h].fields.at(station).mid_area;
+        if (!value) throw std::invalid_argument("area requires a unique inlet segment");
+        for (std::size_t j=0;j<samples;++j)
+            a[j]+=std::real(*value*std::polar(h?2.:1.,2*pi*h*j/samples));
+    }
+    for (double v:a) if (!(v>0 && std::isfinite(v)))
+        throw std::domain_error("invalid area from linear wall model");
+    return a;
 }
 } // namespace eon::wave

@@ -141,7 +141,7 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
     struct Input {
         std::size_t index, p, q;
         std::optional<std::size_t> area;
-        Series pressure, flow, velocity;
+        Series pressure, flow, areas;
     };
     std::vector<Input> inputs;
     for (std::size_t i=0; i<tree.size(); ++i) {
@@ -169,10 +169,10 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
         for (auto& in: inputs) {
             in.pressure.push_back(number(row[in.p]));
             in.flow.push_back(number(row[in.q]));
-            if (o.beat) {
-                double area=in.area ? number(row[*in.area]) : tree[in.index].vessel.area_m2;
+            if (in.area) {
+                double area=number(row[*in.area]);
                 if (area<=0) throw std::invalid_argument("nonpositive beat area");
-                in.velocity.push_back(in.flow.back()/area);
+                in.areas.push_back(area);
             }
         }
     }
@@ -187,8 +187,17 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
                 entry.cycle=o.cycle?o.cycle:selected;
             }
             entry.velocity_source=in.area ? "Q/A(t)" : "Q/Aref";
-            entry.beat=analyze_beat(in.pressure,in.velocity,results[in.index]->dt,
-                                    o.cfg.rho,tree[in.index].vessel.speed_m_s,o.cfg.smooth,o.shoulder_window_s);
+            const double dt=results[in.index]->dt,c=tree[in.index].vessel.speed_m_s;
+            if (in.area) {
+                entry.beat=analyze_flow_beat(in.pressure,in.flow,in.areas,dt,
+                                             o.cfg.rho,c,o.cfg.smooth,o.shoulder_window_s);
+            } else {
+                Series velocity;
+                velocity.reserve(in.flow.size());
+                for (double q:in.flow) velocity.push_back(q/tree[in.index].vessel.area_m2);
+                entry.beat=analyze_beat(in.pressure,velocity,dt,
+                                        o.cfg.rho,c,o.cfg.smooth,o.shoulder_window_s);
+            }
         }
     }
     for (auto& pair:o.pairs) {
@@ -464,6 +473,42 @@ void pulse_plot(const fs::path& dir, const std::vector<Station>& tree, const Bea
     svg.close();
 }
 
+void local_speeds(const fs::path& dir, const std::vector<Station>& tree,
+                  const Beats& data, std::ofstream& report) {
+    auto table=output(dir/"local_speed.csv");
+    table<<"id,velocity_source,c_declared_m_s,c_sos_m_s,early_start_s,early_points,"
+           "c_pu_m_s,pu_r2,c_lndu_m_s,lndu_r2,c_qa_m_s,qa_r2,c_pu_lndu_mean_m_s,"
+           "late_start_s,late_points,c_d2p_m_s,d2p_r2,c_d2p_cycle_m_s,d2p_cycle_r2,early_wi_ratio\n";
+    report<<"\n### Local wave speed (m/s)\n\n"
+             "Alastruey (2011), [Eqs. 4–9](https://doi.org/10.1016/j.jbiomech.2010.12.002). "
+             "PU, lnDU and QA share the 10–50% rising pressure window. "
+             "D²P uses the last 15% of a period ending at a trough near the foot. "
+             "The full-cycle D²P comparison assumes an elastic wall. "
+             "See local_speed.csv for windows and R². Blank estimates indicate missing "
+             "signals or unresolved fits. High R² does not rule out reflections. "
+             "The last column compares backward and forward incremental intensity "
+             "magnitudes within the early window, using the declared speed.\n\n"
+             "| Site | Declared | PU | Sum of squares | lnDU | QA | PU/lnDU mean | D²P late | D²P cycle | Early WI ratio |\n"
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n";
+    for (std::size_t i=0;i<data.size();++i) if (data[i].beat) {
+        const auto& b=*data[i].beat;
+        const auto& r=b.pulse;
+        const auto c=tree[i].vessel.speed_m_s;
+        const auto a=b.area_loops.value_or(AreaLoops{});
+        table<<tree[i].id<<','<<data[i].velocity_source<<','<<c<<','<<r.c_sos<<',';
+        if (r.pu_points) table<<r.pu_start*b.dt;
+        table<<','<<r.pu_points<<','<<r.c_pu<<','<<r.pu_r2<<','<<a.ln_du.speed_m_s<<','
+             <<a.ln_du.r2<<','<<a.qa.speed_m_s<<','<<a.qa.r2<<','<<a.mean_pu_ln_du<<',';
+        if (a.late_points) table<<a.late_start*b.dt;
+        table<<','<<a.late_points<<','<<a.d2p.speed_m_s<<','<<a.d2p.r2<<','
+             <<a.d2p_cycle.speed_m_s<<','<<a.d2p_cycle.r2<<','<<r.early_wi_ratio<<'\n';
+        report<<"| "<<tree[i].id<<" | "<<c<<" | "<<r.c_pu<<" | "<<r.c_sos<<" | "
+              <<a.ln_du.speed_m_s<<" | "<<a.qa.speed_m_s<<" | "<<a.mean_pu_ln_du
+              <<" | "<<a.d2p.speed_m_s<<" | "<<a.d2p_cycle.speed_m_s<<" | "<<r.early_wi_ratio<<" |\n";
+    }
+    table.close();
+}
+
 void beat_tables(const fs::path& dir, const Options& o, const std::vector<Station>& tree,
                  const Beats& data, std::ofstream& report) {
     pulse_plot(dir,tree,data);
@@ -507,6 +552,7 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
               <<','<<v.intensity<<','<<v.forward<<','<<v.backward<<'\n';
         }
     }
+    local_speeds(dir,tree,data,report);
     if (o.event_fraction) {
         auto events=output(dir/"events.csv");
         events<<"id,type,intervals,wraps,start_s,end_s,duration_s,peak_s,delta_p_pa,"
@@ -731,7 +777,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     const auto& a=*results.front();
     auto out=output(dir/"report.md");
     out<<std::setprecision(10);
-    out<<"# EONWaveAnalysis 0.11\n\n"
+    out<<"# EONWaveAnalysis " EONWAVE_VERSION "\n\n"
        <<"Uniform synchronized SI samples from "<<time.front()<<" to "<<time.back()
        <<" s. N = "<<time.size()<<", fs = "<<1/a.dt<<" Hz, dt = "<<a.dt<<" s. ";
     if (o.cycle) out<<"Selected cycle "<<*o.cycle<<". ";

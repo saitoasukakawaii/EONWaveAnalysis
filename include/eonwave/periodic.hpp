@@ -18,6 +18,9 @@ struct Propagation {
 struct HarmonicField {
     Complex p, q, mid_p, mid_q; // distal and midpoint phasors
     std::optional<Propagation> propagation{}; // positive frequencies on segments only
+    // Mean area at DC, otherwise linearized wall response at the midpoint.
+    // The inlet requires a single outgoing segment.
+    std::optional<Complex> mid_area{};
 };
 struct PeriodicBin {
     double hz;
@@ -30,6 +33,7 @@ struct PeriodicSolution {
     std::vector<PeriodicBin> bins;
     // Synthesize one station. The root returns the prescribed, band-limited flow.
     std::pair<Series,Series> signals(std::size_t station,bool midpoint=true) const;
+    Series midpoint_area(std::size_t station) const;
 };
 
 // Solve the steady periodic linear 1D system with terminal resistors or RCRs.

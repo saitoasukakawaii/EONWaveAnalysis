@@ -15,6 +15,9 @@ on:
       - 'include/eonwave/periodic.hpp'
       - 'include/eonwave/transient.hpp'
       - 'tools/validate_55.py'
+      - 'tools/validate_speed.py'
+      - 'src/pulse.cpp'
+      - 'include/eonwave/pulse.hpp'
       - '.github/workflows/periodic.yml'
 permissions:
   contents: read
@@ -28,6 +31,7 @@ jobs:
       - run: cmake --build build --target eon-periodic eon-wave -j2
       - run: python3 tools/validate_55.py build/eon-periodic build/eon-wave results
       - run: python3 tools/validate_37.py build/eon-periodic results/silicone37
+      - run: python3 tools/validate_speed.py build/eon-periodic build/eon-wave results/speed
       - uses: actions/upload-artifact@v4
         with:
           name: periodic-55

@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return folder
 
     for mu in [0., .0025]:
-        dest = run("kv"+str(mu), "--mu", str(mu), "--wall-time", ".0025", "--walls", walls)
+        dest = run("kv"+str(mu), "--area", "--mu", str(mu), "--wall-time", ".0025", "--walls", walls)
         f = rows(dest/"harmonics.csv")
         modes = rows(dest/"propagation.csv")
         assert len(modes) == 34
@@ -87,6 +87,14 @@ with tempfile.TemporaryDirectory() as tmp:
             p, q = ch*p+z*sh*q, sh*p/z+ch*q
         close(read(f[0], "zin"), dc)
         close(read(f[-3], "zin"), p/q)
+        # Independent complex pressure phasors, including the first tube at the inlet.
+        for i, row in enumerate(rows(dest/"full.csv")):
+            for site, pressure, area, speed, tau in [
+                ("root", p, .0002, 6, .0025), ("ma", reference["a"][0], .0002, 6, .0025),
+                ("mb", reference["b"][0], .0001, 8, .004)
+            ]:
+                amplitude = pressure*3e-5/q*area/(1050*speed**2*(1+1j*w*tau))
+                close(float(row[site+"_mid_area"]), area+(amplitude*cmath.exp(1j*w*i/128)).real)
         for field, mode in zip(f[-2:], modes[-2:]):
             pm, qm, z, k, length, speed = reference[field["id"]]
             close(read(field, "p_mid"), pm*1.5e-5/q)

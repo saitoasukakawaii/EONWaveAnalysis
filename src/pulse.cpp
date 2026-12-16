@@ -11,6 +11,32 @@ double wrap(double x, double period) {
     return x-period*std::floor(x/period);
 }
 
+// Centered least squares with intercept. Keep the quality metric even
+// when the slope is unsuitable for a physical speed.
+struct Line {
+    std::size_t count{};
+    double xbar{}, ybar{}, xx{}, yy{}, xy{};
+
+    void add(double x, double y) {
+        double dx=x-xbar, dy=y-ybar;
+        ++count;
+        xbar+=dx/count;
+        ybar+=dy/count;
+        xx+=dx*(x-xbar);
+        yy+=dy*(y-ybar);
+        xy+=dx*(y-ybar);
+    }
+    Scalar slope(Scalar& r2) const {
+        if (count<4 || xx<=0 || yy<=0) return {};
+        if (!std::isfinite(xx+yy) || !std::isfinite(xy))
+            throw std::overflow_error("loop fit overflow");
+        const double corr=xy/std::sqrt(xx)/std::sqrt(yy);
+        r2=std::clamp(corr*corr,0.,1.);
+        if (xy<=0 || *r2<.98) return {};
+        return xy/xx;
+    }
+};
+
 // Restrict the PU fit to the contiguous ascending limb containing the
 // maximum slope. Neither channel is shifted to improve the fit.
 void fit_loop(Pulse& r, const Series& p, const Series& u, double rho, std::size_t slope) {
@@ -18,22 +44,16 @@ void fit_loop(Pulse& r, const Series& p, const Series& u, double rho, std::size_
     auto start=slope+n, end=start;
     while (start>slope+n-n/4 && p[(start-1)%n]<p[start%n]) --start;
     while (end<slope+n+n/4 && p[(end+1)%n]>p[end%n]) ++end;
-    double xbar=0, ybar=0, xx=0, yy=0, xy=0;
+    Line pu;
     for (auto k=start; k<=end; ++k) {
         auto i=k%n;
         const double fraction=(p[i]-r.dbp)/r.pp;
         if (fraction<.1 || fraction>.5) continue;
-        double dx=u[i]-xbar, dy=p[i]-ybar;
-        ++r.pu_points;
-        xbar+=dx/r.pu_points;
-        ybar+=dy/r.pu_points;
-        xx+=dx*(u[i]-xbar);
-        yy+=dy*(p[i]-ybar);
-        xy+=dx*(p[i]-ybar);
+        if (!pu.count) r.pu_start=i;
+        pu.add(u[i],p[i]);
     }
-    if (r.pu_points<4 || xx<=0 || yy<=0) return;
-    r.pu_r2=std::clamp(xy/xx*(xy/yy),0.,1.);
-    if (xy>0 && *r.pu_r2>=.98) r.c_pu=xy/xx/rho;
+    r.pu_points=pu.count;
+    if (auto m=pu.slope(r.pu_r2)) r.c_pu=*m/rho;
 }
 
 // Explicit local extrema only. An unresolved shoulder must not turn
@@ -269,7 +289,86 @@ Beat analyze_beat(std::span<const double> pressure, std::span<const double> velo
     if (r.morphology=="flat_or_unresolved") return result;
     if (sum_u>0) r.c_sos=std::sqrt(sum_p)/std::sqrt(sum_u)/rho;
     if (r.foot_s) fit_loop(r,p,u,rho,slope);
+    if (r.pu_points>=4) {
+        double forward=0,backward=0;
+        // Count intervals with both endpoints inside the early window.
+        for (std::size_t k=1;k<r.pu_points;++k) {
+            const auto& v=result.waves[(r.pu_start+k)%n];
+            forward+=v.forward;
+            backward-=v.backward;
+        }
+        if (std::isfinite(forward+backward) && forward>1e-13*(forward+backward))
+            r.early_wi_ratio=backward/forward;
+    }
     return result;
+}
+
+Beat analyze_flow_beat(std::span<const double> pressure, std::span<const double> flow,
+                       std::span<const double> area, double dt, double rho,
+                       double speed, bool smooth, double shoulder_window_s) {
+    const auto n=pressure.size();
+    if (flow.size()!=n || area.size()!=n)
+        throw std::invalid_argument("P, Q and A must share a sample grid");
+    Series u(n);
+    for (std::size_t i=0; i<n; ++i) {
+        if (!(area[i]>0 && std::isfinite(area[i])))
+            throw std::invalid_argument("expected finite positive instantaneous area");
+        u[i]=flow[i]/area[i];
+    }
+    auto beat=analyze_beat(pressure,u,dt,rho,speed,smooth,shoulder_window_s);
+    const auto& p=beat.pressure;
+    const auto& r=beat.pulse;
+    auto& loops=beat.area_loops.emplace();
+    const auto a=detail::prepare(area,smooth), q=detail::prepare(flow,smooth);
+    auto [lo,hi]=std::minmax_element(a.begin(),a.end());
+    if (*hi-*lo<=1e-13*(*hi)) return beat;
+
+    // Alastruey (2011), Eqs. 6-7. ln D = 0.5 ln A + constant.
+    Line ln_du,qa;
+    for (std::size_t k=0;k<r.pu_points;++k) {
+        const auto i=(r.pu_start+k)%n;
+        ln_du.add(beat.waves[i].u,.5*std::log(a[i]));
+        qa.add(a[i],q[i]);
+    }
+    if (auto m=ln_du.slope(loops.ln_du.r2)) {
+        loops.ln_du.speed_m_s=.5/m.value();
+        if (r.c_pu) loops.mean_pu_ln_du=std::midpoint(*r.c_pu,*loops.ln_du.speed_m_s);
+    }
+    loops.qa.speed_m_s=qa.slope(loops.qa.r2);
+
+    // Eq. 9. Regress A on P, so the geometric factor 4/pi cancels.
+    // Approximate D0 by mean(D), not the diameter of the mean area.
+    double mean_sqrt_area=0;
+    Line cycle;
+    for (std::size_t i=0;i<n;++i) {
+        mean_sqrt_area+=std::sqrt(a[i])/n;
+        cycle.add(p[i],a[i]);
+    }
+    auto d2p=[&](const Line& line,LoopFit& fit) {
+        if (auto m=line.slope(fit.r2))
+            fit.speed_m_s=mean_sqrt_area/std::sqrt(rho*m.value());
+    };
+    if (r.morphology!="flat_or_unresolved") d2p(cycle,loops.d2p_cycle);
+    if (r.foot_s) {
+        // The tangent intercept can lie on the upstroke. End the window
+        // at the pressure minimum near that foot.
+        const auto foot=std::size_t(std::round(*r.foot_s/dt))+n;
+        auto end=foot-n/10;
+        for (auto j=end+1;j<=foot+n/10;++j)
+            if (p[j%n]<p[end%n]) end=j;
+        loops.late_points=3*n/20;
+        loops.late_start=(end+1-loops.late_points)%n;
+        Line late;
+        for (std::size_t k=0;k<loops.late_points;++k) {
+            const auto i=(loops.late_start+k)%n;
+            late.add(p[i],a[i]);
+        }
+        if (p[loops.late_start]-p[end%n]>1e-6*r.pp) d2p(late,loops.d2p);
+    }
+    for (const auto& c:{loops.ln_du.speed_m_s,loops.qa.speed_m_s,loops.d2p.speed_m_s,
+                        loops.d2p_cycle.speed_m_s,loops.mean_pu_ln_du})
+        if (c && !(*c>0 && std::isfinite(*c))) throw std::overflow_error("invalid loop speed");
+    return beat;
 }
 
 Transit transit(const Beat& up, const Beat& down, double distance, Scalar timing) {
