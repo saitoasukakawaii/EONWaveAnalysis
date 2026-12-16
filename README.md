@@ -2,6 +2,16 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.13 非线性波分离与原生 55 段联算
+
+`eon-wave --nonlinear` 根据瞬时截面积计算局部波速和特征线速度，分离压力、速度、流量及波强。增加 `--events .01` 可比较恒波速与变波速下的 FCW、FEW、BCW、BEW。依据 [Willemet 与 Alastruey（2015），式 2、4–9](https://pmc.ncbi.nlm.nih.gov/articles/PMC4286649/)。
+
+可选原生程序 `eon-wave-55` 以 EONCardio1D 非线性有限体积管网连接 28 个 0D RCR 末端。两套网格各计算 14 拍。第 27 段中点的细网格波速为 4.986–5.341 m/s。第 10 段前向波强的网格间相对 L² 差为 15.66%，解释局部峰值时需考虑离散误差。
+
+[计算方法与复算](docs/nonlinear.md) · [56 个测点](validation/nonlinear55.csv) · [三段原生分叉](validation/nonlinear-bifurcation.csv)
+
+![非线性压力分离、局部波速、方向波强与整拍波强比](validation/nonlinear55.svg)
+
 ## 0.12 局部波速和早期反射
 
 按 [Alastruey（2011），式 4–9](https://pmc.ncbi.nlm.nih.gov/articles/PMC3111821/) 比较 PU、平方和、lnDU、QA 和 D²P 五种局部波速估计。`eon-wave --beat` 新增 `local_speed.csv`，记录拟合窗口、R²、PU 与 lnDU 的均值和早期后向／前向波强比。原有分波继续使用给定波速。

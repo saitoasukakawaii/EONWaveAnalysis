@@ -9,6 +9,7 @@ directory = Path(sys.argv[2])
 out = directory / "analysis"
 tau, pout = (directory / "history.txt").read_text().split()
 subprocess.run([sys.argv[1], directory / "tree.csv", directory / "full.csv", out,
+                "--nonlinear", "--events", ".01",
                 "--history", tau, pout, "--matched", directory / "matched.csv", pout,
                 "--timing-bound", "0.000125"], check=True)
 
@@ -31,6 +32,11 @@ assert error < 1e-6
 # 2011, Eq. 2). This differs slightly from the zero-strain tree speed.
 geometry = {r["id"]: r for r in read(directory / "tree.csv")}
 speeds = read(out / "local_speed.csv")
+elastic = read(out / "nonlinear_sites.csv")
+assert [r["id"] for r in elastic] == ["root", "left", "right"]
+assert all(float(r["wall_max_abs_pa"]) < 1e-6 and 0 < float(r["max_abs_u_over_c"]) < 1
+           for r in elastic)
+assert {"FCW", "FEW"} <= {r["type"] for r in read(out / "nonlinear_events.csv", "root")}
 assert [r["id"] for r in speeds] == ["root", "left", "right"]
 for r in speeds:
     site = r["id"]

@@ -25,6 +25,8 @@ python3 examples/pulse.py > build/pulse.csv
 
 ## P–U 分离与局部波速
 
+当瞬时面积来自平方根弹性管壁模型时，使用 [`--nonlinear`](nonlinear.md) 可并列查看瞬时波速、压力和流量分离、波强及波事件。
+
 `local_speed.csv` 汇总 PU 环及平方和法结果。提供瞬时面积后还可比较 lnDU、QA 和 D²P。详见[拟合区间、方向波强比与 55 段模型验证](local-speed.md)。
 
 若输入包含 `<id>_mid_area`（m²），速度取每一时刻的 Q/A(t)，否则用参考面积。若启用 `--smooth`，对原始 P 和算好的 U 各滤波一次。速度来源逐测点写入报告。局部波速估计用于核对模型参数，分离仍使用拓扑中声明的 c。

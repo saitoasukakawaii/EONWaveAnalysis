@@ -1,0 +1,40 @@
+name: Nonlinear 55
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 4381081507b197c83f1d2dac65d65d39d9007a11
+          path: build-1d
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: c0bc32cd84452443c955c084ec110c107826c5c1
+          path: build-0d
+      - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev
+      - run: |
+          cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DEON_LEGACY_SST=OFF -DUSE_OpenMP=OFF \
+            -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
+          cmake --build build --target eon-wave-55 -j2
+      - run: |
+          mkdir results
+          python3 examples/alastruey2009/inflow.py > results/q.csv
+          for grid in 1 2; do
+            dir="results/grid$grid"
+            build/eon-wave-55 examples/alastruey2009/arteries.csv examples/alastruey2009/loads.csv results/q.csv "$dir" 14 "$grid"
+            build/wave/eon-wave "$dir/tree.csv" "$dir/full.csv" "$dir/analysis" --rho 1050 --nonlinear --events .01 --bins 4
+          done
+          python3 native/check_55.py results/grid1 results/grid2 results/nonlinear55.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nonlinear-55
+          path: results
+          retention-days: 14

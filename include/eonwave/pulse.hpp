@@ -73,6 +73,7 @@ struct WaveEvent {
 
 // Fraction of the larger absolute directional peak, common to both directions.
 std::vector<WaveEvent> wave_events(const Beat& beat, double fraction);
+std::vector<WaveEvent> wave_events(std::span<const VelocityWave> waves, double dt, double fraction);
 
 struct Transit {
     Scalar foot_delay_s, foot_pwv, correlation_delay_s, correlation_pwv, correlation;

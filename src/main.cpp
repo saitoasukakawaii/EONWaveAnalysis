@@ -1,4 +1,6 @@
 #include "csv.hpp"
+#include "signal.hpp"
+#include <eonwave/nonlinear.hpp>
 #include <eonwave/valve.hpp>
 #include <eonwave/alastruey.hpp>
 #include <eonwave/impedance.hpp>
@@ -23,7 +25,8 @@ constexpr auto usage =
     "  [--distributed TERMINALS_CSV CT POUT_PA]\n"
     "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
-    "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n";
+    "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n"
+    "  [--nonlinear]  square-root elastic wall, requires P,Q,A at every measured site\n";
 using namespace eon::wave::csv;
 using Indices = std::map<std::string,std::size_t>;
 using Results = std::vector<std::optional<Analysis>>;
@@ -33,13 +36,14 @@ struct Pair {
 };
 struct BeatData {
     std::optional<Beat> beat;
+    std::optional<ElasticBeat> elastic;
     std::string velocity_source;
     Series inflow;
     std::optional<unsigned> cycle;
 };
 using Beats = std::vector<BeatData>;
 struct Options {
-    bool beat=false, w3=false;
+    bool beat=false, w3=false, nonlinear=false;
     std::optional<History> history;
     struct TerminalFile { std::string path; double ct,pout; };
     std::optional<TerminalFile> distributed;
@@ -75,6 +79,7 @@ Options parse(int argc, char** argv) {
         else if (key=="--events") o.event_fraction=number(next());
         else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
+        else if (key=="--nonlinear") o.nonlinear=o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
         else if (key=="--distributed")
             o.distributed=Options::TerminalFile{next(),number(next()),number(next())};
@@ -152,6 +157,8 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
             auto area=tree[i].id+"_mid_area";
             Input input{i,cols.at(p),cols.at(q),{},{},{},{}};
             if (o.beat && cols.contains(area)) input.area=cols.at(area);
+            if (o.nonlinear && !input.area)
+                throw std::invalid_argument("--nonlinear needs "+area);
             inputs.push_back(input);
         }
     }
@@ -191,6 +198,10 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
             if (in.area) {
                 entry.beat=analyze_flow_beat(in.pressure,in.flow,in.areas,dt,
                                              o.cfg.rho,c,o.cfg.smooth,o.shoulder_window_s);
+                if (o.nonlinear) {
+                    if (o.cfg.smooth) in.areas=detail::prepare(in.areas,true);
+                    entry.elastic=separate_elastic(*entry.beat,in.areas,tree[in.index].vessel,o.cfg.rho);
+                }
             } else {
                 Series velocity;
                 velocity.reserve(in.flow.size());
@@ -509,6 +520,53 @@ void local_speeds(const fs::path& dir, const std::vector<Station>& tree,
     table.close();
 }
 
+void elastic_tables(const fs::path& dir, const std::vector<Station>& tree,
+                    const Beats& data, std::ofstream& report) {
+    auto table=output(dir/"nonlinear.csv"), summary=output(dir/"nonlinear_sites.csv");
+    table<<"id,phase_s,area_m2,u_m_s,c_m_s,lambda_f_m_s,lambda_b_m_s,c_interval_m_s,"
+           "wall_error_pa,dpf_pa,dpb_pa,duf_m_s,dub_m_s,dqf_m3_s,dqb_m3_s,"
+           "pf_pa,pb_pa,uf_m_s,ub_m_s,qf_m3_s,qb_m3_s,di_W_m2,dif_W_m2,dib_W_m2\n";
+    summary<<"id,c0_m_s,c_min_m_s,c_max_m_s,max_abs_u_over_c,wall_max_abs_pa,wall_over_pp,"
+             "pf_cycle_pa,fixed_wi_ratio,variable_wi_ratio\n";
+    report<<"\n### Nonlinear elastic separation\n\n"
+             "[Willemet and Alastruey (2015), Eqs. 2, 4–9](https://doi.org/10.1007/s10439-014-1087-4). "
+             "The square-root wall uses c = c0 (A/A0)^(1/4) and interval mean speed. "
+             "See nonlinear.csv for increments and cumulative changes relative to the first sample. "
+             "The first interval wraps. Flow uses A times U after preprocessing. "
+             "Check wall error against pulse pressure before interpreting the split. "
+             "An asterisk flags an error above both 1 microPascal and 1% of pulse pressure. "
+             "The final columns compare whole-beat backward to forward intensity ratios. "
+             "All other wave tables retain the declared speed.\n\n"
+             "| Site | Min c (m/s) | Max c (m/s) | Max abs(U/c) | Wall error (Pa) | Forward cycle drift (Pa) | Fixed c | Variable c |\n"
+             "|---|---:|---:|---:|---:|---:|---:|---:|\n";
+    for (std::size_t i=0;i<data.size();++i) if (data[i].elastic) {
+        const auto& id=tree[i].id;
+        const auto& b=*data[i].elastic;
+        const auto pp=data[i].beat->pulse.pp;
+        for (std::size_t j=0;j<b.samples.size();++j) {
+            const auto& s=b.samples[j];
+            const auto& w=b.waves[j];
+            table<<id<<','<<j*b.dt<<','<<s.area<<','<<w.u<<','<<s.c<<','<<w.u+s.c<<','
+                 <<w.u-s.c<<','<<s.interval_c<<','<<s.wall_error_pa<<','<<w.dp_forward
+                 <<','<<w.dp_backward<<','<<s.du_forward<<','<<s.du_backward<<','<<s.dq_forward
+                 <<','<<s.dq_backward<<','<<s.pf<<','<<s.pb<<','<<s.uf<<','<<s.ub<<','
+                 <<s.qf<<','<<s.qb<<','<<w.intensity<<','<<w.forward<<','<<w.backward<<'\n';
+        }
+        summary<<id<<','<<tree[i].vessel.speed_m_s<<','<<b.min_c<<','<<b.max_c<<','
+               <<b.max_mach<<','<<b.max_wall_error_pa<<',';
+        if (pp>0 && std::isfinite(b.max_wall_error_pa/pp)) summary<<b.max_wall_error_pa/pp;
+        summary<<','<<b.pf_cycle_pa<<','<<b.fixed_wi_ratio<<','<<b.wi_ratio<<'\n';
+        const bool mismatch=b.max_wall_error_pa>std::max(1e-6,.01*pp);
+        if (mismatch) std::cerr<<"Warning: "<<id<<" pressure and area deviate from the elastic wall law by "
+                               <<b.max_wall_error_pa<<" Pa\n";
+        report<<"| "<<id<<(mismatch?" *":"")<<" | "<<b.min_c<<" | "<<b.max_c<<" | "<<b.max_mach<<" | "
+              <<b.max_wall_error_pa<<" | "<<b.pf_cycle_pa<<" | "<<b.fixed_wi_ratio
+              <<" | "<<b.wi_ratio<<" |\n";
+    }
+    table.close();
+    summary.close();
+}
+
 void beat_tables(const fs::path& dir, const Options& o, const std::vector<Station>& tree,
                  const Beats& data, std::ofstream& report) {
     pulse_plot(dir,tree,data);
@@ -553,20 +611,23 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
         }
     }
     local_speeds(dir,tree,data,report);
-    if (o.event_fraction) {
-        auto events=output(dir/"events.csv");
+    if (o.nonlinear) elastic_tables(dir,tree,data,report);
+    auto event_table=[&](bool nonlinear) {
+        const char* filename=nonlinear?"nonlinear_events.csv":"events.csv";
+        auto events=output(dir/filename);
         events<<"id,type,intervals,wraps,start_s,end_s,duration_s,peak_s,delta_p_pa,"
                 "peak_wi_W_m2_s2,integral_wi_W_m2_s\n";
-        report<<"\n### Directional events\n\n"
+        report<<"\n### "<<(nonlinear?"Nonlinear directional events":"Directional events")<<"\n\n"
                  "Contiguous same-sign directional pressure increments with at least "
               <<100 * *o.event_fraction
               <<"% of the site's maximum absolute directional intensity. "
                 "The closing interval belongs to the same periodic beat. Signed integrals "
-                "use derivative-normalized intensity. See events.csv.\n\n"
+                "use derivative-normalized intensity. See "<<filename<<".\n\n"
                 "| Site | FCW | FEW | BCW | BEW |\n|---|---:|---:|---:|---:|\n";
         for (std::size_t i=0; i<data.size(); ++i) if (data[i].beat) {
             Indices counts;
-            for (auto& e:wave_events(*data[i].beat,*o.event_fraction)) {
+            const auto& waves=nonlinear?data[i].elastic->waves:data[i].beat->waves;
+            for (auto& e:wave_events(waves,data[i].beat->dt,*o.event_fraction)) {
                 ++counts[e.type];
                 events<<tree[i].id<<','<<e.type<<','<<e.intervals<<','<<e.wraps<<','
                       <<e.start_s<<','<<e.end_s<<','<<e.duration_s<<','<<e.peak_s<<','
@@ -577,6 +638,10 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
             report<<" |\n";
         }
         events.close();
+    };
+    if (o.event_fraction) {
+        event_table(false);
+        if (o.nonlinear) event_table(true);
     }
     if (o.shoulder_window_s>0)
         report<<"\nExploratory landmarks use a centered quadratic Savitzky-Golay fit with "

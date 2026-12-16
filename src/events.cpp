@@ -5,12 +5,15 @@
 
 namespace eon::wave {
 std::vector<WaveEvent> wave_events(const Beat& beat, double fraction) {
-    const auto n=beat.waves.size();
-    double dt=beat.dt;
+    return wave_events(beat.waves,beat.dt,fraction);
+}
+
+std::vector<WaveEvent> wave_events(std::span<const VelocityWave> waves, double dt, double fraction) {
+    const auto n=waves.size();
     if (n<2 || !std::isfinite(n*dt) || dt<=0 || !(fraction>0 && fraction<=1))
         throw std::invalid_argument("events require a periodic beat and a threshold in (0,1]");
     double maximum=0;
-    for (const auto& v:beat.waves) {
+    for (const auto& v:waves) {
         if (!std::isfinite(v.forward-v.backward) || !std::isfinite(v.dp_forward) ||
             !std::isfinite(v.dp_backward) || v.forward<0 || v.backward>0)
             throw std::invalid_argument("invalid directional wave");
@@ -20,11 +23,11 @@ std::vector<WaveEvent> wave_events(const Beat& beat, double fraction) {
     if (!maximum) return events;
     for (bool forward:{true,false}) {
         auto pressure=[&](std::size_t j) {
-            const auto& v=beat.waves[j];
+            const auto& v=waves[j];
             return forward?v.dp_forward:v.dp_backward;
         };
         auto intensity=[&](std::size_t j) {
-            const auto& v=beat.waves[j];
+            const auto& v=waves[j];
             return forward?v.forward:v.backward;
         };
         auto sign=[&](std::size_t j) {

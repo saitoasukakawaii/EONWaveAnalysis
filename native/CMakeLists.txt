@@ -13,3 +13,8 @@ target_link_libraries(eon-wave-replay PRIVATE EON::Cardio1D EON::Cardio0D)
 add_executable(eon-wave-arteries arteries.cpp)
 target_compile_features(eon-wave-arteries PRIVATE cxx_std_20)
 target_link_libraries(eon-wave-arteries PRIVATE EON::Cardio1D)
+add_subdirectory(.. wave EXCLUDE_FROM_ALL)
+add_executable(eon-wave-55 nonlinear55.cpp)
+target_link_libraries(eon-wave-55 PRIVATE EON::Cardio1D EON::WaveAnalysis)
+# Build the companion postprocessor through the parent target on all generators.
+add_dependencies(eon-wave-55 eon-wave)
