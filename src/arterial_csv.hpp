@@ -1,10 +1,23 @@
 #pragma once
 #include "csv.hpp"
-#include <eonwave/impedance.hpp>
+#include <eonwave/periodic.hpp>
 #include <map>
 
 namespace eon::wave::csv {
-inline std::vector<Station> geometry(const char* path) {
+inline void walls(const char* path,LinearModel& model) {
+    Csv csv(path);
+    if (csv.header!=Row{"id","wall_time_s"}) throw std::invalid_argument("invalid wall header");
+    Row row;
+    while (csv.read(row))
+        if (!model.wall_overrides_s.emplace(row[0],number(row[1])).second)
+            throw std::invalid_argument("duplicate wall segment");
+}
+
+struct TreeLabels {
+    double inlet_reflection=0;
+    std::vector<std::string> nodes;
+};
+inline std::vector<Station> geometry(const char* path,TreeLabels* labels=nullptr) {
     Csv csv(path);
     if (csv.header!=Row{"id","from","to","length_m","area_m2","c_m_s","c_source","r_from","r_to"})
         throw std::invalid_argument("invalid graph header");
@@ -19,6 +32,11 @@ inline std::vector<Station> geometry(const char* path) {
         if (tree.empty()) {
             tree.push_back({"root",{},0,v,{}});
             nodes.emplace(row[1],0);
+            if (labels) {
+                labels->nodes={row[1]};
+                labels->inlet_reflection=row[7].empty()?0:number(row[7]);
+                row[7].clear();
+            }
         }
         if (!nodes.contains(row[1]) || nodes.contains(row[2]) ||
             (tree.size()>1 && !nodes.at(row[1])))
@@ -26,6 +44,7 @@ inline std::vector<Station> geometry(const char* path) {
         if ((!row[7].empty() && number(row[7])!=0) || (!row[8].empty() && number(row[8])!=0))
             throw std::invalid_argument("remove nonzero tracking boundary coefficients");
         nodes.emplace(row[2],tree.size());
+        if (labels) labels->nodes.push_back(row[2]);
         tree.push_back({row[0],nodes.at(row[1]),number(row[3]),v,{}});
     }
     if (tree.size()<2) throw std::invalid_argument("missing arteries");

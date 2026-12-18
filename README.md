@@ -2,6 +2,16 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.16 黏弹性血管壁与跨心拍波形
+
+`eon-track --loads` 在树状 1D 管网中计算 Kelvin–Voigt 黏弹性壁、流体黏性和 0D 末端共同作用下的瞬态波形。可指定逐段材料，按最后一次外周反射的出口分组，或用 `--beats` 从静息启动，分离当前心拍和先前心拍的贡献。
+
+用 [Alastruey 等（2011）](https://pmc.ncbi.nlm.nih.gov/articles/PMC3278302/) 表 2 的硅胶管参数和合成流量，在左肾动脉中点，黏弹性壁的 5–20 Hz 带内流量幅值为弹性壁的 29.8%。另在 55 段、28 个 RCR 末端的算例中，第 18 拍胸主动脉中点的压力和流量与周期稳态解相差 0.0018% 和 0.0053%（相对 L²）。
+
+[模型、适用范围与复算](docs/dispersive.md) · [37 段幅相对照](validation/cq37.csv) · [55 段逐拍收敛](validation/cq55.csv) · [第 18 拍波形](validation/cq55-history.csv)
+
+![流量频率响应、跨心拍压力贡献和逐拍收敛](validation/dispersion.svg)
+
 ## 0.15 时域追踪中的 0D RCR 外周反射
 
 `eon-track --rcr` 现可直接输入流量或前向压力。用 1D 特征线传播和 0D 三元件 Windkessel 末端计算导管波、仅一次及多次外周反射。加 `--reflections` 可按最后一次外周反射的出口分解波形。

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(EONWaveAnalysis VERSION 0.15.0 LANGUAGES CXX)
+project(EONWaveAnalysis VERSION 0.16.0 LANGUAGES CXX)
 add_library(WaveAnalysis src/wave.cpp src/network.cpp src/pulse.cpp src/events.cpp src/impedance.cpp src/alastruey.cpp src/tracking.cpp src/valve.cpp src/periodic.cpp src/transient.cpp src/heart.cpp src/lesion.cpp src/stenosis.cpp)
-target_sources(WaveAnalysis PRIVATE src/nonlinear.cpp src/rcr_tracking.cpp)
+target_sources(WaveAnalysis PRIVATE src/nonlinear.cpp src/rcr_tracking.cpp src/dispersive.cpp)
 add_library(EON::WaveAnalysis ALIAS WaveAnalysis)
 target_compile_features(WaveAnalysis PUBLIC cxx_std_20)
 target_include_directories(WaveAnalysis PUBLIC
@@ -61,6 +61,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             add_test(NAME reflections COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reflections.py
                      $<TARGET_FILE:eon-track>)
             add_test(NAME rcr_tracking COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/rcr_tracking.py
+                     $<TARGET_FILE:eon-track>)
+            add_test(NAME dispersive_tracking COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispersive.py
                      $<TARGET_FILE:eon-track>)
             add_test(NAME combined COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/combined.py
                      $<TARGET_FILE:eon-wave>)

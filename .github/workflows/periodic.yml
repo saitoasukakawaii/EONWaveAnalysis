@@ -8,6 +8,11 @@ on:
       - 'src/valve.cpp'
       - 'include/eonwave/valve.hpp'
       - 'tools/validate_37.py'
+      - 'tools/silicone37.py'
+      - 'tools/validate_dispersive.py'
+      - 'src/dispersive.cpp'
+      - 'src/track.cpp'
+      - 'include/eonwave/dispersive.hpp'
       - 'src/cycle.cpp'
       - 'src/arterial_csv.hpp'
       - 'src/periodic.cpp'
@@ -28,9 +33,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-      - run: cmake --build build --target eon-periodic eon-wave -j2
+      - run: cmake --build build --target eon-periodic eon-wave eon-track -j2
       - run: python3 tools/validate_55.py build/eon-periodic build/eon-wave results
       - run: python3 tools/validate_37.py build/eon-periodic results/silicone37
+      - run: python3 tools/validate_dispersive.py build/eon-track build/eon-periodic results/dispersive
       - run: python3 tools/validate_speed.py build/eon-periodic build/eon-wave results/speed
       - uses: actions/upload-artifact@v4
         with:

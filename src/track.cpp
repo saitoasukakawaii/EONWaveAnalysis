@@ -1,4 +1,4 @@
-#include <eonwave/tracking.hpp>
+#include <eonwave/dispersive.hpp>
 #include "arterial_csv.hpp"
 #include <iostream>
 #include <string_view>
@@ -11,7 +11,9 @@ constexpr auto usage=
     "eon-track graph.csv SOURCE_EDGE PROBE_EDGE FRACTION HORIZON_S NEW_DIR\n"
     "  [--rho DENSITY] [--reflections] [--drive incident.csv]\n"
     "  [--floor REL] [--limit N] [--via NODE] [--paths]\n"
-    "  or --rcr loads.csv --resistance total|distal|explicit (--drive incident.csv | --inflow flow.csv) [--substeps N]\n";
+    "  or --rcr loads.csv --resistance total|distal|explicit (--drive incident.csv | --inflow flow.csv) [--substeps N]\n"
+    "  or --loads loads.csv --resistance total|distal|explicit|pure (--drive incident.csv | --inflow flow.csv)\n"
+    "     [--wall-time S] [--walls walls.csv] [--mu PA_S] [--profile M] [--substeps N] [--beats N]\n";
 
 std::vector<TrackEdge> graph(const char* path) {
     Csv csv(path);
@@ -55,8 +57,11 @@ Drive read_drive(const char* path,double horizon,bool flow=false) {
     return d;
 }
 
-void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<TrackEdge>& edges,
-               const TrackSettings& o,const Drive& drive,std::size_t substeps,const std::string& mode) {
+void values(std::ostream& stream,double pf,double pb,double q) {
+    stream<<','<<pf<<','<<pb<<','<<pf+pb<<','<<q;
+}
+template<class Result>
+void write_waves(const fs::path& dir,const Result& trace,const Drive& drive) {
     if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
     auto signal=output(dir/"response.csv");
     signal<<"t,incident_pa,pf_pa,pb_pa,p_pa,q_m3_s\n";
@@ -66,9 +71,6 @@ void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<Track
         for (auto* key:{"pf_pa","pb_pa","p_pa","q_m3_s"}) parts<<','<<name<<'_'<<key;
     parts<<'\n';
     const auto n=drive.p.size();
-    auto values=[](std::ostream& stream,double pf,double pb,double q) {
-        stream<<','<<pf<<','<<pb<<','<<pf+pb<<','<<q;
-    };
     const auto& total=trace.total;
     const auto& base=trace.conduit;
     for (std::size_t i=0;i<n;++i) {
@@ -82,6 +84,14 @@ void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<Track
     }
     signal.close();
     parts.close();
+}
+
+void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<TrackEdge>& edges,
+               const TrackSettings& o,const Drive& drive,std::size_t substeps,const std::string& mode) {
+    write_waves(dir,trace,drive);
+    const auto n=drive.p.size();
+    const auto& total=trace.total;
+    const auto& base=trace.conduit;
     auto table=output(dir/"terminals.csv");
     table<<"id,node,zc_pa_s_m3,rp_pa_s_m3,rd_pa_s_m3,c_m3_pa,gamma_high,gamma_dc,tau_s\n";
     std::ofstream components;
@@ -133,6 +143,103 @@ void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<Track
     report.close();
 }
 
+void run_dispersive(const char* geometry_file,const char* load_file,const std::string& mode,
+                    const fs::path& dir,const TrackSettings& o,const LinearModel& model,
+                    Drive& drive,std::size_t substeps,std::size_t beats) {
+    if (mode!="total" && mode!="distal" && mode!="explicit" && mode!="pure")
+        throw std::invalid_argument("expected --resistance total, distal, explicit or pure");
+    TreeLabels labels;
+    auto tree=geometry(geometry_file,&labels);
+    if (tree[1].id!=o.source) throw std::invalid_argument("source must be first edge of tree");
+    if (drive.flow && labels.inlet_reflection!=0 && labels.inlet_reflection!=1)
+        throw std::invalid_argument("flow control expects an inlet coefficient of 0 or 1");
+    auto loads=terminals(load_file,tree,mode,model.rho);
+    const auto period=drive.p.size();
+    if (!beats || !substeps || beats>((std::size_t{1}<<26)-1)/period/substeps ||
+        (period*beats-1)*drive.dt>o.horizon_s*(1+1.e-12))
+        throw std::invalid_argument("invalid beat count, substeps or short horizon for repeated drive");
+    const auto n=period*beats;
+    drive.p.resize(n);
+    drive.times.resize(n);
+    for (auto i=period;i<n;++i) {
+        drive.times[i]=drive.times.front()+i*drive.dt;
+        drive.p[i]=drive.p[i%period];
+    }
+    const DispersiveSettings settings{model,o.probe,o.fraction,drive.flow,
+                                      labels.inlet_reflection,substeps,o.reflections};
+    auto trace=track_dispersive(tree,loads,drive.p,drive.dt,settings);
+    drive.p=std::move(trace.incident);
+    write_waves(dir,trace,drive);
+    auto segments=output(dir/"materials.csv");
+    segments<<"id,length_m,area_m2,c_m_s,wall_time_s,rp_pa_s_m3,rd_pa_s_m3,c_m3_pa,r_pa_s_m3\n";
+    for (std::size_t i=1;i<tree.size();++i) {
+        const auto& t=tree[i];
+        const auto& overrides=model.wall_overrides_s;
+        segments<<t.id<<','<<t.length_m<<','<<t.vessel.area_m2<<','<<t.vessel.speed_m_s<<','
+                <<(overrides.contains(t.id)?overrides.at(t.id):model.wall_time_s)<<',';
+        auto it=std::find_if(loads.begin(),loads.end(),[&](const auto& r){return r.id==t.id;});
+        if (it==loads.end()) segments<<",,,";
+        else segments<<it->proximal<<','<<it->distal<<','<<it->compliance<<',';
+        if (t.load) segments<<*t.load;
+        segments<<'\n';
+    }
+    segments.close();
+    const auto& y=trace.total;
+    if (beats>1) {
+        // For a repeated input the response to the current beat is a
+        // time-shifted copy of the startup beat, with zero prehistory.
+        auto history=output(dir/"history.csv");
+        history<<"beat,t,phase_s,current_pf_pa,current_pb_pa,current_p_pa,current_q_m3_s,"
+                 "past_pf_pa,past_pb_pa,past_p_pa,past_q_m3_s\n";
+        for (std::size_t i=0;i<n;++i) {
+            const auto j=i%period;
+            history<<1+i/period<<','<<drive.times[i]<<','<<j*drive.dt;
+            values(history,y.pf[j],y.pb[j],y.q[j]);
+            values(history,y.pf[i]-y.pf[j],y.pb[i]-y.pb[j],y.q[i]-y.q[j]);
+            history<<'\n';
+        }
+        history.close();
+    }
+    double residual=0;
+    if (o.reflections) {
+        auto detail=output(dir/"components.csv");
+        detail<<"id,node,t,pf_pa,pb_pa,p_pa,q_m3_s\n";
+        Series f(n),b(n);
+        for (const auto& site:trace.terminals) {
+            const auto& w=site.last;
+            const auto key=tree[site.station].id+","+labels.nodes[site.station]+",";
+            for (std::size_t i=0;i<n;++i) {
+                detail<<key<<drive.times[i];
+                values(detail,w.pf[i],w.pb[i],w.q[i]);
+                detail<<'\n';
+                f[i]+=w.pf[i]; b[i]+=w.pb[i];
+            }
+        }
+        detail.close();
+        for (std::size_t i=0;i<n;++i)
+            residual=std::max({residual,std::abs(y.pf[i]-trace.conduit.pf[i]-f[i]),
+                               std::abs(y.pb[i]-trace.conduit.pb[i]-b[i])});
+    }
+    auto report=output(dir/"report.md");
+    report<<"# Dispersive wave tracking\n\nLinear 1D Kelvin-Voigt vessels, "<<mode
+          <<" terminal loads. Density "<<model.rho<<" kg/m^3, dynamic viscosity "<<model.viscosity
+          <<" Pa s, profile exponent "<<model.profile<<". Resting state and constant downstream reference.\n\n"
+          <<"Source "<<o.source<<(drive.flow?" prescribed flow":" injected pressure")
+          <<", inlet reflection "<<(drive.flow?1:labels.inlet_reflection)<<". Probe at "<<o.fraction
+          <<" of edge "<<o.probe<<". Directional pressures use the dynamic characteristic impedance.\n\n"
+          <<"BDF2 convolution quadrature, FFT size "<<trace.fft_size<<", sampling rate "<<1/drive.dt
+          <<" Hz, substep "<<drive.dt/substeps<<" s. Linear input interpolation. "
+            "Refine the time step to check numerical dispersion and front smoothing.\n\n"
+          <<"Conduit uses frequency-matched outlets. Single and repeated count only peripheral returns. "
+          <<"The input record is applied "<<beats<<" time(s) from rest.\n";
+    if (beats>1) report<<"\nHistory uses a half-open period of "<<period*drive.dt
+        <<" s. Current is the startup beat at the same phase. Past contains earlier input beats.\n";
+    if (o.reflections) report<<"\nMaximum directional pressure residual after summing last-outlet groups "
+        <<residual<<" Pa.\n";
+    report.close();
+    std::cout<<n<<" samples, "<<tree.size()-1<<" segments, FFT size "<<trace.fft_size<<"\n";
+}
+
 void write_reflections(const fs::path& dir,const Trace& trace,const std::vector<TrackEdge>& edges,
                        const Drive& drive) {
     auto location=[&](int arc) -> std::string {
@@ -176,7 +283,6 @@ void write_reflections(const fs::path& dir,const Trace& trace,const std::vector<
 int main(int argc,char** argv) try {
     if (argc==2 && std::string_view(argv[1])=="--help") { std::cout<<usage; return 0; }
     if (argc<7) { std::cerr<<usage; return 2; }
-    auto edges=graph(argv[1]);
     TrackSettings o;
     o.source=argv[2]; o.probe=argv[3]; o.fraction=number(argv[4]); o.horizon_s=number(argv[5]);
     const fs::path dir=argv[6];
@@ -184,15 +290,28 @@ int main(int argc,char** argv) try {
     const char *drive=nullptr,*inflow=nullptr,*rcr=nullptr;
     std::string resistance;
     std::optional<std::size_t> substeps;
+    bool dispersive=false;
+    std::size_t beats=1;
+    LinearModel model;
     for (int i=7;i<argc;++i) {
         std::string arg=argv[i];
         if (arg=="--paths") { paths=true; continue; }
         if (arg=="--reflections") { o.reflections=true; continue; }
+        if (arg=="--dispersive") { dispersive=true; continue; }
         if (++i>=argc) throw std::invalid_argument("missing option value");
         if (arg=="--via") o.via=argv[i];
         else if (arg=="--floor") { o.floor=number(argv[i]); pruning=true; }
         else if (arg=="--limit") { o.max_paths=number<std::size_t>(argv[i]); pruning=true; }
-        else if (arg=="--rcr") rcr=argv[i];
+        else if (arg=="--rcr" || arg=="--loads") {
+            if (rcr) throw std::invalid_argument("specify one load file");
+            rcr=argv[i];
+            if (arg=="--loads") dispersive=true;
+        }
+        else if (arg=="--wall-time") { model.wall_time_s=number(argv[i]); dispersive=true; }
+        else if (arg=="--walls") { walls(argv[i],model); dispersive=true; }
+        else if (arg=="--mu") { model.viscosity=number(argv[i]); dispersive=true; }
+        else if (arg=="--profile") { model.profile=number(argv[i]); dispersive=true; }
+        else if (arg=="--beats") { beats=number<std::size_t>(argv[i]); dispersive=true; }
         else if (arg=="--resistance") resistance=argv[i];
         else if (arg=="--substeps") substeps=number<std::size_t>(argv[i]);
         else if (arg=="--rho") o.rho=number(argv[i]);
@@ -202,8 +321,17 @@ int main(int argc,char** argv) try {
     }
     if (fs::exists(dir)) throw std::runtime_error("output directory exists");
     Drive input{};
-    if (inflow && (!rcr || drive)) throw std::invalid_argument("--inflow requires --rcr and excludes --drive");
+    if (inflow && (!rcr || drive)) throw std::invalid_argument("--inflow requires loads and excludes --drive");
     if (drive) input=read_drive(drive,o.horizon_s);
+    if (dispersive) {
+        if (!rcr || (!drive && !inflow) || paths || pruning || o.via)
+            throw std::invalid_argument("dispersive mode requires loads and a drive without path options");
+        if (inflow) input=read_drive(inflow,o.horizon_s,true);
+        model.rho=o.rho;
+        run_dispersive(argv[1],rcr,resistance,dir,o,model,input,substeps.value_or(1),beats);
+        return 0;
+    }
+    auto edges=graph(argv[1]);
     if (rcr) {
         if ((!drive && !inflow) || paths || pruning || o.via)
             throw std::invalid_argument("RCR needs --drive or --inflow and excludes --paths, --limit, --floor and --via");

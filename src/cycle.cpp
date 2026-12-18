@@ -11,15 +11,6 @@ namespace {
 constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal|pure|explicit\n"
     "  [--area] [--wall-time S] [--walls FILE.csv] [--rho KG_M3] [--mu PA_S] [--profile GAMMA] [--pout PA] [--bins N] [--cycles N --substeps K]\n";
 
-void walls(const char* path,LinearModel& model) {
-    Csv csv(path);
-    if (csv.header!=Row{"id","wall_time_s"}) throw std::invalid_argument("invalid wall header");
-    Row row;
-    while (csv.read(row))
-        if (!model.wall_overrides_s.emplace(row[0],number(row[1])).second)
-            throw std::invalid_argument("duplicate wall segment");
-}
-
 void propagation(const fs::path& dir,const PeriodicSolution& sol,const std::vector<Station>& tree) {
     auto out=output(dir/"propagation.csv");
     out<<"hz,id,wall_time_s,alpha_np_m,beta_rad_m,phase_speed_m_s,gain,phase_rad,phase_vs_elastic_rad,"
