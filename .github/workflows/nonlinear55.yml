@@ -37,6 +37,8 @@ jobs:
             --native build/eon-wave-55 --baseline results
           python3 tools/validate_pairs.py build/wave/eon-infer build/wave/eon-periodic results/pairs \
             --native build/eon-wave-55 --baseline results
+          python3 tools/validate_sparse.py build/wave/eon-infer build/wave/eon-periodic results/sparse \
+            --native build/eon-wave-55 --baseline results
       - uses: actions/upload-artifact@v4
         with:
           name: nonlinear-55

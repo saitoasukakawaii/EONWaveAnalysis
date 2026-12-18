@@ -102,17 +102,7 @@ InverseResult infer_outlet(std::span<const Station> tree,std::span<const RCR> ba
                            std::span<const double> before,std::span<const double> after,
                            std::span<const Measurement> channels,double dt,const InverseOptions& o) {
     const auto n=before.size();
-    require(n>=3 && after.size()==n && dt>0 && std::isfinite(n*dt) &&
-            o.harmonics>0 && o.harmonics<=(n-1)/2,"invalid beat or harmonic count");
-    require(o.lower>0 && o.lower<1 && o.upper>1 && o.min_signal>0 && o.tie>=0 && o.max_error>0 &&
-            o.max_error<1 && std::isfinite(o.upper+o.min_signal+o.tie),"invalid inverse bounds or tolerances");
-    require(!channels.empty() && !baseline.empty(),"need observations and RCR terminals");
-    std::set<std::pair<std::size_t,bool>> seen;
-    for (const auto& m:channels) {
-        require(m.before.size()==n && m.after.size()==n && m.station<tree.size() &&
-                !(m.station==0 && m.flow) && m.scale>0 && std::isfinite(m.scale) &&
-                seen.emplace(m.station,m.flow).second,"invalid or duplicate observation channel");
-    }
+    validate(tree,baseline,before,after,channels,dt,o);
     std::unordered_map<std::string,std::size_t> ids;
     for (std::size_t i=0;i<tree.size();++i) ids.emplace(tree[i].id,i);
     // Unit-response reference with flat nonzero spectrum, independent of
