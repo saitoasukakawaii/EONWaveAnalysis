@@ -1,25 +1,11 @@
-#include <eonwave/tracking.hpp>
+#include "tracking_graph.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <limits>
-#include <map>
-#include <set>
-#include <stdexcept>
 
 namespace eon::wave {
+using namespace tracking_detail;
 namespace {
-struct Node {
-    std::vector<int> exits;
-    double y{};
-    Scalar reflection;
-    double to_probe=-1;
-};
-struct Link {
-    Node* from;
-    Node* to;
-    double y,seconds;
-};
 struct Frame {
     int arc;
     double start,gain;
@@ -28,12 +14,6 @@ struct Frame {
     int incident=0;
     std::size_t next=0;
 };
-void require(bool ok,const char* message) {
-    if (!ok) throw std::invalid_argument(message);
-}
-void checked(double x) {
-    if (!std::isfinite(x)) throw std::overflow_error("wave tracking overflow");
-}
 void accumulate(Arrival& b,const Frame& f,double time) {
     const bool forward=f.arc>0;
     b.delay_s=time;
@@ -48,54 +28,11 @@ void accumulate(Arrival& b,const Frame& f,double time) {
 } // namespace
 
 Trace trace_waves(std::span<const TrackEdge> graph,const TrackSettings& o,bool retain) {
-    require(o.horizon_s>0 && o.horizon_s<=1.e6 && o.fraction>=0 && o.fraction<=1 &&
-            o.floor>=0 && o.floor<1 && o.max_paths>0,"invalid tracking bounds");
-    require(!graph.empty() && graph.size()<std::numeric_limits<int>::max(),"invalid graph size");
-    std::map<std::string,Node> nodes;
-    std::set<std::string> ids;
-    std::vector<Link> links;
-    int source=0,probe=0;
-    for (const auto& e:graph) {
-        require(!e.id.empty() && ids.insert(e.id).second,"missing or duplicate edge id");
-        require(!e.from.empty() && !e.to.empty() && e.from!=e.to,"invalid node pair");
-        const auto index=static_cast<int>(links.size()+1);
-        const double y=1/e.vessel.impedance(o.rho),t=e.length_m/e.vessel.speed_m_s;
-        require(std::isfinite(t) && t>=1.e-12 && y>0 && std::isfinite(y),"invalid edge travel time or admittance");
-        auto attach=[&](const std::string& name,int arc,Scalar r) {
-            Node& n=nodes[name];
-            if (r) {
-                require(std::abs(*r)<=1,"invalid boundary reflection");
-                n.reflection=r;
-            }
-            n.exits.push_back(arc);
-            n.y+=y;
-            checked(n.y);
-            return &n;
-        };
-        links.push_back({attach(e.from,index,e.from_reflection),attach(e.to,-index,e.to_reflection),y,t});
-        if (e.id==o.source) source=index;
-        if (e.id==o.probe) probe=index;
-    }
-    require(source && probe,"unknown source or probe edge");
-    for (const auto& pair:nodes)
-        require((pair.second.exits.size()==1)==pair.second.reflection.has_value(),
-                "reflection required only at external nodes");
-    auto link=[&](int arc)->const Link& { return links[std::abs(arc)-1]; };
-    auto end=[&](int arc) { return arc>0?link(arc).to:link(arc).from; };
-    auto* origin=link(source).from;
-    require(origin->exits.size()==1,"source edge must start at an external node");
-    require(!o.via || nodes.contains(*o.via),"unknown via node");
+    Graph network(graph,o);
+    auto& [nodes,links,source,probe,downstream,origin]=network;
+    auto link=[&](int arc)->const Link& { return network.link(arc); };
+    auto end=[&](int arc) { return network.end(arc); };
     const Node* via=o.via?&nodes.at(*o.via):nullptr;
-    std::set<Node*> reached{origin};
-    std::vector<Node*> queue{origin};
-    int downstream=0;
-    for (std::size_t i=0;i<queue.size();++i)
-        for (int arc:queue[i]->exits)
-            if (reached.insert(end(arc)).second) {
-                if (std::abs(arc)==probe) downstream=arc;
-                queue.push_back(end(arc));
-            }
-    require(reached.size()==nodes.size(),"disconnected network");
 
     Trace result;
     result.probe_z=1/link(probe).y;
@@ -110,7 +47,7 @@ Trace trace_waves(std::span<const TrackEdge> graph,const TrackSettings& o,bool r
         // Unique shortest transit times to an interior probe on a tree.
         // No distant excursion needs expanding once even the direct route
         // would be late. Keep a margin for floating-point time addition.
-        queue={link(probe).from,link(probe).to};
+        std::vector<Node*> queue{link(probe).from,link(probe).to};
         queue[0]->to_probe=link(probe).seconds*o.fraction;
         queue[1]->to_probe=link(probe).seconds*(1-o.fraction);
         for (std::size_t i=0;i<queue.size();++i) {

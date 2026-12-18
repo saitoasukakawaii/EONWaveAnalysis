@@ -1,5 +1,5 @@
 #include <eonwave/tracking.hpp>
-#include "csv.hpp"
+#include "arterial_csv.hpp"
 #include <iostream>
 #include <string_view>
 
@@ -9,7 +9,9 @@ using namespace eon::wave::csv;
 namespace {
 constexpr auto usage=
     "eon-track graph.csv SOURCE_EDGE PROBE_EDGE FRACTION HORIZON_S NEW_DIR\n"
-    "  [--rho DENSITY] [--floor REL] [--limit N] [--via NODE] [--paths] [--reflections] [--drive incident.csv]\n";
+    "  [--rho DENSITY] [--reflections] [--drive incident.csv]\n"
+    "  [--floor REL] [--limit N] [--via NODE] [--paths]\n"
+    "  or --rcr loads.csv --resistance total|distal|explicit (--drive incident.csv | --inflow flow.csv) [--substeps N]\n";
 
 std::vector<TrackEdge> graph(const char* path) {
     Csv csv(path);
@@ -31,11 +33,13 @@ std::vector<TrackEdge> graph(const char* path) {
     return edges;
 }
 
-struct Drive { Series times,p; double dt; };
-Drive read_drive(const char* path,double horizon) {
+struct Drive { Series times,p; double dt; bool flow; };
+Drive read_drive(const char* path,double horizon,bool flow=false) {
     Csv csv(path);
-    if (csv.header!=Row{"t","pf_pa"}) throw std::invalid_argument("expected t,pf_pa");
+    if (csv.header!=Row{"t",flow?"q_m3_s":"pf_pa"})
+        throw std::invalid_argument(flow?"expected t,q_m3_s":"expected t,pf_pa");
     Drive d{};
+    d.flow=flow;
     Row r;
     while (csv.read(r)) {
         d.times.push_back(number(r[0]));
@@ -43,12 +47,90 @@ Drive read_drive(const char* path,double horizon) {
     }
     if (d.p.size()<2) throw std::invalid_argument("short drive");
     d.dt=(d.times.back()-d.times.front())/(d.times.size()-1);
-    if (!(d.dt>0 && d.times.back()-d.times.front()<=horizon))
+    if (!(d.dt>0 && d.times.back()-d.times.front()<=horizon*(1+1.e-12)))
         throw std::invalid_argument("invalid drive duration or short horizon");
     for (std::size_t i=1;i<d.p.size();++i)
         if (std::abs(d.times[i]-d.times[i-1]-d.dt)>d.dt*1.e-6)
             throw std::invalid_argument("nonuniform drive");
     return d;
+}
+
+void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<TrackEdge>& edges,
+               const TrackSettings& o,const Drive& drive,std::size_t substeps,const std::string& mode) {
+    if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
+    auto signal=output(dir/"response.csv");
+    signal<<"t,incident_pa,pf_pa,pb_pa,p_pa,q_m3_s\n";
+    auto parts=output(dir/"peripheral.csv");
+    parts<<"t";
+    for (auto* name:{"conduit","single","repeated","peripheral"})
+        for (auto* key:{"pf_pa","pb_pa","p_pa","q_m3_s"}) parts<<','<<name<<'_'<<key;
+    parts<<'\n';
+    const auto n=drive.p.size();
+    auto values=[](std::ostream& stream,double pf,double pb,double q) {
+        stream<<','<<pf<<','<<pb<<','<<pf+pb<<','<<q;
+    };
+    const auto& total=trace.total;
+    const auto& base=trace.conduit;
+    for (std::size_t i=0;i<n;++i) {
+        signal<<drive.times[i]<<','<<drive.p[i];
+        values(signal,total.pf[i],total.pb[i],total.q[i]);
+        signal<<'\n';
+        parts<<drive.times[i];
+        for (auto* y:{&base,&trace.single,&trace.repeated}) values(parts,y->pf[i],y->pb[i],y->q[i]);
+        values(parts,total.pf[i]-base.pf[i],total.pb[i]-base.pb[i],total.q[i]-base.q[i]);
+        parts<<'\n';
+    }
+    signal.close();
+    parts.close();
+    auto table=output(dir/"terminals.csv");
+    table<<"id,node,zc_pa_s_m3,rp_pa_s_m3,rd_pa_s_m3,c_m3_pa,gamma_high,gamma_dc,tau_s\n";
+    std::ofstream components;
+    Series f(n),b(n);
+    if (o.reflections) {
+        components=output(dir/"components.csv");
+        components<<"id,node,t,pf_pa,pb_pa,p_pa,q_m3_s\n";
+    }
+    for (const auto& site:trace.terminals) {
+        const auto& r=site.load;
+        const auto& edge=edges[std::abs(site.incident)-1];
+        const auto& node=site.incident>0?edge.to:edge.from;
+        table<<r.id<<','<<node<<','<<site.z<<','<<r.proximal<<','<<r.distal<<','<<r.compliance
+             <<','<<site.gamma_high<<','<<site.gamma_dc<<','<<site.tau_s<<'\n';
+        if (o.reflections) for (std::size_t i=0;i<n;++i) {
+            const auto& y=site.last;
+            components<<r.id<<','<<node<<','<<drive.times[i];
+            values(components,y.pf[i],y.pb[i],y.q[i]);
+            components<<'\n';
+            f[i]+=y.pf[i];
+            b[i]+=y.pb[i];
+        }
+    }
+    table.close();
+    if (components.is_open()) components.close();
+    auto report=output(dir/"report.md");
+    report<<"# Wave tracking with RCR loads\n\n"
+          <<"Linear inviscid 1D tubes, resting 0D loads, constant downstream pressure. "
+          <<"Alastruey et al. (2009, doi:10.1007/s10665-009-9275-1) and "
+          <<"Alastruey et al. (2014, doi:10.1002/cnm.2602).\n\n"
+          <<(drive.flow?"Prescribed flow converted to Zc Q":"Injected forward pressure")
+          <<" at edge "<<o.source<<", inlet reflection "
+          <<*std::find_if(edges.begin(),edges.end(),[&](const auto& e){return e.id==o.source;})->from_reflection
+          <<". Probe at "<<o.fraction<<" of edge "<<o.probe<<", positive flow along CSV orientation. "
+          <<"Density "<<o.rho<<" kg/m^3, probe Zc "<<trace.probe_z<<" Pa s/m^3, resistance mode "<<mode<<".\n\n"
+          <<"Drive "<<1/drive.dt<<" Hz, duration "<<drive.dt*(n-1)<<" s, substep "<<drive.dt/substeps
+          <<" s. Zero prehistory. Linear interpolation of drive and transit delays may smooth fronts. "
+          <<"No path pruning. Terminal time constants refer to reflected pressure.\n\n"
+          <<"Conduit uses absorbing outlets. Single and repeated count peripheral returns only. "
+          <<"Each includes any number of junction and inlet reflections.\n\n";
+    if (o.reflections) {
+        double residual=0;
+        for (std::size_t i=0;i<n;++i)
+            residual=std::max({residual,std::abs(total.pf[i]-base.pf[i]-f[i]),
+                               std::abs(total.pb[i]-base.pb[i]-b[i])});
+        report<<"Components group by last peripheral return. Maximum directional pressure error "
+              <<"after summing all sites against the peripheral signal is "<<residual<<" Pa.\n";
+    }
+    report.close();
 }
 
 void write_reflections(const fs::path& dir,const Trace& trace,const std::vector<TrackEdge>& edges,
@@ -98,23 +180,53 @@ int main(int argc,char** argv) try {
     TrackSettings o;
     o.source=argv[2]; o.probe=argv[3]; o.fraction=number(argv[4]); o.horizon_s=number(argv[5]);
     const fs::path dir=argv[6];
-    bool paths=false;
-    const char* drive=nullptr;
+    bool paths=false,pruning=false;
+    const char *drive=nullptr,*inflow=nullptr,*rcr=nullptr;
+    std::string resistance;
+    std::optional<std::size_t> substeps;
     for (int i=7;i<argc;++i) {
         std::string arg=argv[i];
         if (arg=="--paths") { paths=true; continue; }
         if (arg=="--reflections") { o.reflections=true; continue; }
         if (++i>=argc) throw std::invalid_argument("missing option value");
         if (arg=="--via") o.via=argv[i];
-        else if (arg=="--floor") o.floor=number(argv[i]);
-        else if (arg=="--limit") o.max_paths=number<std::size_t>(argv[i]);
+        else if (arg=="--floor") { o.floor=number(argv[i]); pruning=true; }
+        else if (arg=="--limit") { o.max_paths=number<std::size_t>(argv[i]); pruning=true; }
+        else if (arg=="--rcr") rcr=argv[i];
+        else if (arg=="--resistance") resistance=argv[i];
+        else if (arg=="--substeps") substeps=number<std::size_t>(argv[i]);
         else if (arg=="--rho") o.rho=number(argv[i]);
         else if (arg=="--drive") drive=argv[i];
+        else if (arg=="--inflow") inflow=argv[i];
         else throw std::invalid_argument("unknown option "+arg);
     }
     if (fs::exists(dir)) throw std::runtime_error("output directory exists");
     Drive input{};
+    if (inflow && (!rcr || drive)) throw std::invalid_argument("--inflow requires --rcr and excludes --drive");
     if (drive) input=read_drive(drive,o.horizon_s);
+    if (rcr) {
+        if ((!drive && !inflow) || paths || pruning || o.via)
+            throw std::invalid_argument("RCR needs --drive or --inflow and excludes --paths, --limit, --floor and --via");
+        if (resistance!="total" && resistance!="distal" && resistance!="explicit")
+            throw std::invalid_argument("RCR requires --resistance total, distal or explicit");
+        if (inflow) {
+            auto src=std::find_if(edges.begin(),edges.end(),[&](const auto& e){return e.id==o.source;});
+            if (src==edges.end() || (src->from_reflection!=0 && src->from_reflection!=1))
+                throw std::invalid_argument("flow control expects an inlet coefficient of 0 or 1");
+            src->from_reflection=1;
+            input=read_drive(inflow,o.horizon_s,true);
+            const double z=src->vessel.impedance(o.rho);
+            for (auto& x:input.p) x*=z;
+        }
+        const auto loads=terminals(rcr,edges,resistance,o.rho);
+        const auto count=substeps.value_or(1);
+        if (count>4096) throw std::invalid_argument("maximum 4096 substeps per sample");
+        const auto result=track_rcr(edges,o,loads,input.p,input.dt,count);
+        write_rcr(dir,result,edges,o,input,count,resistance);
+        std::cout<<result.terminals.size()<<" RCR outlets, "<<input.p.size()<<" samples\n";
+        return 0;
+    }
+    if (substeps || !resistance.empty()) throw std::invalid_argument("expected --rcr");
     auto result=trace_waves(edges,o,paths);
     Reconstructed y;
     if (drive) y=convolve(result,input.p,input.dt);

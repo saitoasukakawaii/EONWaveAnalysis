@@ -56,7 +56,7 @@ def summarize(name, rows):
         yield [name, method, len(valid), rmse(valid), worst, len(common), rmse(common)]
 
 
-def validate(solver, wave, dest):
+def validate(solver, wave, dest, *, temporary=False):
     dest.mkdir(parents=True)
     drive = dest/"inflow.csv"
     with drive.open("wb") as f:
@@ -75,9 +75,17 @@ def validate(solver, wave, dest):
         if name == "elastic":
             runs.append(("terminal_zc", "matched.csv", "control"))
         for label, signals, folder in runs:
-            subprocess.run([wave, case/"tree.csv", case/signals, case/folder,
-                            "--beat", "--rho", "1050", "--bins", "4"], check=True)
-            speeds = read(case/folder/"local_speed.csv")
+            def analyze(out):
+                subprocess.run([wave, case/"tree.csv", case/signals, out,
+                                "--beat", "--rho", "1050", "--bins", "4"], check=True)
+                return read(out/"local_speed.csv")
+            if temporary:
+                # CTest only needs the speed table. Release each large set
+                # of waveform files before producing the next one.
+                with tempfile.TemporaryDirectory(dir=case) as scratch:
+                    speeds = analyze(Path(scratch)/folder)
+            else:
+                speeds = analyze(case/folder)
             results.extend(summarize(label, speeds))
             selected.extend({"case": label, **r} for r in speeds if r["id"] in ("m10", "m27"))
     with (dest/"speed-sites.csv").open("w", newline="") as f:
@@ -97,4 +105,4 @@ if __name__ == "__main__":
         validate(solver, wave, Path(sys.argv[3]))
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            validate(solver, wave, Path(tmp)/"speed")
+            validate(solver, wave, Path(tmp)/"speed", temporary=True)

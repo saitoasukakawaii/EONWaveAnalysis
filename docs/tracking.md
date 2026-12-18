@@ -1,5 +1,7 @@
 # 多次反射路径与 55 段动脉验证
 
+本页记录常数端点反射系数下的路径枚举。若末端有顺应性，使用 [`--rcr` 时域追踪](rcr-tracking.md) 计算外周反射及分出口波形。
+
 依据 [Alastruey 等，J Eng Math 64, 331–351 (2009)](https://doi.org/10.1007/s10665-009-9275-1) 第 5 节。[作者公开全文](https://kparker.bg-research.cc.ic.ac.uk/wave_intensity_web/pubs/Alastruey_JEngMath_2009.pdf) 的图 1、图 2 提供拓扑，表 1、表 3 提供几何和波速。[示例文件](../examples/alastruey2009) 采用 SI 单位，半径已换算为面积。55 段网络以 0 表示入口节点，其余节点编号等于其上游血管编号。五段树和八段环路沿用图 2 的节点号。
 
 ## 复算

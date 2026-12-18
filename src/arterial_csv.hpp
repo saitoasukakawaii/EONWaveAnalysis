@@ -32,7 +32,8 @@ inline std::vector<Station> geometry(const char* path) {
     return tree;
 }
 
-inline std::vector<RCR> terminals(const char* path,std::vector<Station>& tree,const std::string& mode,double rho) {
+template<class Edge>
+inline std::vector<RCR> terminals(const char* path,std::vector<Edge>& tree,const std::string& mode,double rho) {
     Csv csv(path);
     Row header{"id","r_pa_s_m3"};
     if (mode=="explicit") header={"id","rp_pa_s_m3","rd_pa_s_m3","c_m3_pa"};
@@ -44,9 +45,11 @@ inline std::vector<RCR> terminals(const char* path,std::vector<Station>& tree,co
         auto it=std::find_if(tree.begin(),tree.end(),[&](const auto& s){return s.id==row[0];});
         if (it==tree.end()) throw std::invalid_argument("unknown load id");
         if (mode=="pure") {
-            if (it->load) throw std::invalid_argument("duplicate terminal");
-            it->load=number(row[1]);
-            continue;
+            if constexpr (requires { it->load; }) {
+                if (it->load) throw std::invalid_argument("duplicate terminal");
+                it->load=number(row[1]);
+                continue;
+            } else throw std::invalid_argument("pure load unsupported here");
         }
         if (mode=="explicit") {
             loads.push_back({row[0],number(row[1]),number(row[2]),number(row[3])});

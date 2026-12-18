@@ -1,5 +1,5 @@
 #pragma once
-#include <eonwave/wave.hpp>
+#include <eonwave/impedance.hpp>
 
 namespace eon::wave {
 // Both ends of an edge are traversable. Only degree-one nodes use explicit
@@ -62,4 +62,23 @@ struct Reconstructed {
 Reconstructed convolve(const Trace& trace, std::span<const double> input, double dt);
 Reconstructed convolve(std::span<const Arrival> arrivals,double probe_z,
                        std::span<const double> input,double dt);
+
+struct TerminalReturn {
+    RCR load;
+    int incident; // signed arc pointing out of the network
+    double z, gamma_high, gamma_dc, tau_s;
+    Reconstructed last; // all paths whose last peripheral return was here
+};
+struct RcrTrace {
+    double probe_z;
+    Reconstructed total,conduit,single,repeated;
+    std::vector<TerminalReturn> terminals;
+};
+// Causal characteristic propagation with resting loads. One RCR per outlet
+// edge. The source coefficient acts in addition to the injected pressure.
+// "single" counts one peripheral return, allowing any junction/inlet echoes.
+// reflections=true also resolves each last outlet. No via or path pruning.
+RcrTrace track_rcr(std::span<const TrackEdge> graph,const TrackSettings& settings,
+                   std::span<const RCR> loads,std::span<const double> input,
+                   double dt,std::size_t substeps=1);
 } // namespace eon::wave

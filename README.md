@@ -2,6 +2,16 @@
 
 用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
 
+## 0.15 时域追踪中的 0D RCR 外周反射
+
+`eon-track --rcr` 现可直接输入流量或前向压力。用 1D 特征线传播和 0D 三元件 Windkessel 末端计算导管波、仅一次及多次外周反射。加 `--reflections` 可按最后一次外周反射的出口分解波形。
+
+在 55 段动脉、28 个 RCR 末端的小脉冲算例中，相对原生 1D 细网格解，入口后向压力的外周分量误差由仅一次外周反射时的 11.88% 降至 **0.112%**。第 27 段中点流量外周分量的误差由 34.36% 降至 **0.185%**。
+
+[方法与复算](docs/rcr-tracking.md) · [双网格对照](validation/rcr-check.csv) · [28 个末端](validation/rcr-terminals.csv) · [入口波形](validation/rcr-root.csv) · [第 27 段波形](validation/rcr-probe.csv)
+
+![0D 末端对入口压力和胸主动脉流量的影响](validation/rcr55.svg)
+
 ## 0.14 反射位置、多次反射与末端负载验证
 
 `eon-track --reflections` 按反射次数、最后一次折返的节点和入射血管分解波形。树状网络另给出从测点到各下游节点的距离、往返时间及压力增益。方法沿用 [Alastruey 等（2009）](https://doi.org/10.1007/s10665-009-9275-1) 的时域传播与散射模型。

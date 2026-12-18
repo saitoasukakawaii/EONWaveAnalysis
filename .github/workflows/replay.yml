@@ -2,7 +2,7 @@ name: Native replay
 on:
   workflow_dispatch:
   push:
-    paths: ['src/main.cpp', 'src/pulse.cpp', 'include/eonwave/pulse.hpp', 'src/nonlinear.cpp', 'include/eonwave/nonlinear.hpp', 'src/events.cpp', 'src/tracking.cpp', 'src/track.cpp', 'src/csv.hpp', 'include/eonwave/tracking.hpp', 'examples/alastruey2009/**', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
+    paths: ['src/main.cpp', 'src/pulse.cpp', 'include/eonwave/pulse.hpp', 'src/nonlinear.cpp', 'include/eonwave/nonlinear.hpp', 'src/events.cpp', 'src/tracking.cpp', 'src/track.cpp', 'src/tracking_graph.hpp', 'src/arterial_csv.hpp', 'src/rcr_tracking.cpp', 'src/csv.hpp', 'include/eonwave/tracking.hpp', 'examples/alastruey2009/**', 'native/**', '.github/workflows/replay.yml', 'src/alastruey.cpp', 'include/eonwave/alastruey.hpp']
 permissions:
   contents: read
 jobs:
@@ -31,6 +31,7 @@ jobs:
       - run: cmake --build build --target eon-wave eon-track -j2
       - run: python3 native/check.py build/eon-wave results
       - run: python3 native/compare.py build-native/eon-wave-arteries build/eon-track results
+      - run: python3 native/check_rcr.py build-native/eon-wave-arteries build/eon-track results/rcr
       - uses: actions/upload-artifact@v4
         with:
           name: native-replay

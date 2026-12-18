@@ -12,7 +12,7 @@ using namespace eon::wave::csv;
 namespace fs=std::filesystem;
 
 int main(int argc,char** argv) try {
-    if (argc!=4) throw std::invalid_argument("arteries GRAPH RESOLUTION NEW_DIR");
+    if (argc!=4 && argc!=5) throw std::invalid_argument("arteries GRAPH RESOLUTION NEW_DIR [matched|TOTAL_RCR.csv]");
     const int refinement=number<int>(argv[2]);
     if (refinement!=1 && refinement!=2) throw std::invalid_argument("expected 1 or 2");
     constexpr double rho=1050,pd=10000;
@@ -24,7 +24,18 @@ network: []
 )");
     Csv data(argv[1]);
     Row r;
-    std::map<std::size_t,double> terminal;
+    std::map<std::size_t,TerminalLoad> terminal;
+    // The extended half-second comparison uses all-matched outlets or
+    // published total resistances. Read these independently of the tracker.
+    std::map<std::string,std::pair<double,double>> parameters;
+    const bool rcr=argc==5 && std::string(argv[4])!="matched";
+    if (rcr) {
+        Csv file(argv[4]);
+        if (file.header!=Row{"id","r_pa_s_m3","c_m3_pa"}) throw std::invalid_argument("need total R and C");
+        while (file.read(r))
+            if (!parameters.emplace(r[0],std::pair{number(r[1]),number(r[2])}).second)
+                throw std::invalid_argument("duplicate terminal");
+    }
     double z0=0;
     int cells=0;
     while (data.read(r)) {
@@ -50,17 +61,27 @@ network: []
             const auto gamma=number(r[8]);
             if (std::abs(gamma)>=1) throw std::invalid_argument("outlet reflection must be in (-1,1)");
             v["outletType"]="external";
-            terminal.emplace(v["tn"].as<int>(),rho*c/area*((1+gamma)/(1-gamma)));
+            const auto z=rho*c/area;
+            TerminalLoad law{0,z*((1+gamma)/(1-gamma)),0,pd};
+            if (argc==5 && gamma!=0) throw std::invalid_argument("clear outlet coefficients for paired runs");
+            if (rcr) {
+                const auto [total,cap]=parameters.at(r[0]);
+                law={z,total-z,cap,pd};
+                parameters.erase(r[0]);
+            }
+            law.validate();
+            terminal.emplace(v["tn"].as<int>(),law);
         }
         cfg["network"].push_back(v);
     }
-    if (terminal.size()!=28 || cfg["network"].size()!=55) throw std::invalid_argument("expected 55-vessel benchmark");
+    if (terminal.size()!=28 || cfg["network"].size()!=55 || !parameters.empty())
+        throw std::invalid_argument("expected 55-vessel benchmark with 28 terminals");
     CoupledNetwork network(cfg);
     std::vector<Outlet> loads;
     std::size_t inlet=0;
     for (const auto& port:network.ports()) {
         if (port.end==End::inlet) inlet=&port-network.ports().data();
-        else loads.push_back({{0,terminal.at(port.node),0,pd},pd,0});
+        else loads.push_back({terminal.at(port.node),pd,0});
     }
     fs::path dir=argv[3];
     if (!fs::create_directories(dir)) throw std::runtime_error("output exists");
@@ -72,7 +93,8 @@ network: []
     std::cout<<"cells="<<cells<<" step_s="<<dt<<" cfl_limit_s="<<network.maxDt()<<std::endl;
     // A small pulse keeps the wall law near the linear reference state.
     // The monitored forward characteristic includes any inlet re-reflections.
-    for (int k=0;k<8000*refinement;++k) {
+    const int steps=(argc==5?20000:8000)*refinement;
+    for (int k=0;k<steps;++k) {
         double t=k*dt;
         const double q=t<.04 ? 5.e-7*(1-std::cos(2*std::numbers::pi*t/.04)) : 0;
         auto trial=advanceLoadedNetworkDirect(network,loads,dt,q);
