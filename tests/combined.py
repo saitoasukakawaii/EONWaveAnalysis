@@ -115,6 +115,33 @@ with tempfile.TemporaryDirectory() as tmp:
         for key, t in [("history_pa", i*dt), ("history_next_pa", i*dt+1)]:
             close(row[key], steady+(ref-steady)*math.exp(-t/tau2))
         close(float(row["reservoir_pa"])+float(row["excess_pa"]), full[i][2])
+    arrest = d/"arrest.csv"
+    def stopped_file(m=2*n, offset=0., inflow=0., shift=0.):
+        with arrest.open("w",newline="") as f:
+            w = csv.writer(f)
+            w.writerow(("t","p_pa","q_m3_s"))
+            for i in range(m):
+                w.writerow([dt*i+shift,offset+pout+8000*math.exp(-dt*i/tau),inflow])
+
+    stopped_file()
+    audit = run("audit",*dist,"--arrest",arrest)
+    check = read(audit/"history_check.csv")
+    corrected = read(audit/"history_intensity.csv")
+    assert len(check)==2*n and len(corrected)==n
+    for i,r in enumerate(check):
+        close(r["arrest_pa"],pout+8000*math.exp(-dt*i/tau))
+        close(r["w2_pa"],steady+(ref-steady)*math.exp(-dt*i/tau2))
+        close(r["exponential_pa"],pout+8000*math.exp(-dt*i/tau2))
+        close(r["w2_error_pa"],float(r["w2_pa"])-float(r["arrest_pa"]))
+    for i,r in enumerate(corrected):
+        close(r["arrest_cycle_pa"],p[i])
+        close(r["arrest_backward_W_m2_s2"],0,1e-16)
+        close(r["arrest_forward_W_m2_s2"],((p[i]-p[i-1])/dt)**2/(1060*5) if i else 0)
+    run("missingdist","--arrest",arrest,error="needs --distributed")
+    for key,kwargs,err in [("short",dict(m=n),"two complete"),("time",dict(shift=dt),"time mismatch"),
+                           ("flow",dict(inflow=1e-7),"zero inflow"),("state",dict(offset=1),"initial states")]:
+        stopped_file(**kwargs)
+        run("arrest"+key,*dist,"--arrest",arrest,error=err)
     run("ambiguous", *dist, *hist, error="excludes")
     run("filter", *dist, "--smooth", error="excludes")
     terminal.write_text(terminal.read_text().split("0.0,right")[0])

@@ -4,13 +4,16 @@
 #include "../src/arterial_csv.hpp"
 #include <iostream>
 #include <numbers>
+#include <string_view>
 
 namespace fs=std::filesystem;
 using namespace eon::cardio1d;
 using namespace eon::wave::csv;
 
 int main(int argc,char** argv) try {
-    if (argc!=7) throw std::invalid_argument("eon-wave-55 GRAPH LOADS INFLOW NEW_DIR BEATS REFINEMENT");
+    const bool capture=argc==8 && std::string_view(argv[7])=="--history";
+    if (argc!=7 && !capture)
+        throw std::invalid_argument("eon-wave-55 GRAPH LOADS INFLOW NEW_DIR BEATS REFINEMENT [--history]");
     const auto beats=number<unsigned>(argv[5]),refine=number<unsigned>(argv[6]);
     if (beats<2 || beats>100 || (refine!=1 && refine!=2))
         throw std::invalid_argument("expected 2..100 beats and refinement 1 or 2");
@@ -33,6 +36,8 @@ int main(int argc,char** argv) try {
     }
     if (drive.size()!=samples) throw std::invalid_argument("need exactly 1000 samples");
 
+    if (capture && drive.front()!=0)
+        throw std::invalid_argument("history requires zero initial inlet flow");
     auto cfg=YAML::Load(R"(
 blood: {rho: 1050, mu: 0.004, sigma: 0.5}
 solver: {Period: 1, Ccfl: 0.5, couplingConservativeJunctions: true}
@@ -67,10 +72,14 @@ network: []
     }
     CoupledNetwork network(cfg);
     std::vector<Outlet> loads;
+    std::vector<std::string> ids;
     std::size_t inlet=network.ports().size();
     for (const auto& port:network.ports()) {
         if (port.end==End::inlet) inlet=&port-network.ports().data();
-        else loads.push_back({laws.at(port.node),pd,0});
+        else {
+            loads.push_back({laws.at(port.node),pd,0});
+            ids.push_back("d"+tree.at(port.node-1).id);
+        }
     }
     if (inlet==network.ports().size() || loads.size()!=laws.size())
         throw std::runtime_error("unexpected ports");
@@ -86,7 +95,16 @@ network: []
     signals<<'\n';
     history<<"beat,cells,dt_s,root_min_pa,root_max_pa,root_mean_pa,root_change_pa,max_volume_residual_m3\n";
     std::vector<double> previous(samples);
+    std::unique_ptr<CoupledNetwork> stopped;
+    std::vector<Outlet> stopped_loads;
+    std::vector<std::vector<double>> flow(loads.size()),zero(loads.size());
     for (unsigned beat=1;beat<=beats;++beat) {
+        if (capture && beat==beats) {
+            // Branch before the first step of the observed beat, including
+            // all capacitor pressures and the previous outlet flows.
+            stopped=network.cloneCommitted();
+            stopped_loads=loads;
+        }
         double low=0,high=0,mean=0,change=0,residual=0;
         for (unsigned k=0;k<samples*stride;++k) {
             const unsigned j=k/stride;
@@ -101,6 +119,8 @@ network: []
             change=std::max(change,std::abs(face.pressure-previous[j]));
             previous[j]=face.pressure;
             if (beat!=beats) continue;
+            if (capture) for (std::size_t i=0;i<loads.size();++i)
+                flow[i].push_back(loads[i].q);
             signals<<.001*j<<','<<face.pressure<<','<<-face.outflow<<','<<face.area;
             const auto fields=network.committedFields();
             if (fields.size()+1!=tree.size()) throw std::runtime_error("missing artery");
@@ -120,6 +140,40 @@ network: []
     }
     signals.close();
     history.close();
+    if (capture) {
+        auto arrest=output(dir/"arrest.csv");
+        arrest<<"t,p_pa,q_m3_s,max_volume_residual_m3\n";
+        double residual=0;
+        for (unsigned k=0;k<2*samples*stride;++k) {
+            const auto x=advanceLoadedNetworkDirect(*stopped,stopped_loads,dt,0.);
+            residual=std::max(residual,std::abs(x.step.volumeResidual));
+            if (k%stride) continue;
+            const auto& face=x.step.ports.at(inlet).fluxState;
+            if (!k && std::abs(face.pressure-previous.front())>1.e-8)
+                throw std::runtime_error("zero-flow branch has a different initial state");
+            arrest<<.001*(k/stride)<<','<<face.pressure<<','<<-face.outflow<<','<<residual<<'\n';
+            for (std::size_t i=0;i<stopped_loads.size();++i) zero[i].push_back(stopped_loads[i].q);
+        }
+        arrest.close();
+        double ct=0;
+        for (const auto& s:tree) {
+            const auto& v=s.vessel;
+            ct+=s.length_m*v.area_m2/(rho*v.speed_m_s*v.speed_m_s);
+        }
+        auto table=output(dir/"terminal.csv");
+        table<<"t,id,rp,rd,c,q,zero_q,zero_next_q\n";
+        for (std::size_t i=0;i<loads.size();++i) {
+            const auto& r=loads[i].law;
+            ct+=r.compliance*r.rd/(r.rp+r.rd);
+            for (unsigned j=0;j<samples;++j)
+                table<<.001*j<<','<<ids[i]<<','<<r.rp<<','<<r.rd<<','<<r.compliance<<','
+                     <<flow[i].at(j)<<','<<zero[i].at(j)<<','<<zero[i].at(j+samples)<<'\n';
+        }
+        table.close();
+        auto compliance=output(dir/"compliance.txt");
+        compliance<<ct<<'\n';
+        compliance.close();
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr<<"eon-wave-55: "<<e.what()<<'\n';

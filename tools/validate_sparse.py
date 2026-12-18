@@ -108,7 +108,8 @@ def triple(args):
                 if side=="before" and args.baseline:
                     raw = args.baseline/name
                 else:
-                    run(args.native,graph,law,q,raw,"14",name[-1])
+                    extra = ["--history"] if args.capture_history and name=="grid1" and side=="after" else []
+                    run(args.native,graph,law,q,raw,"14",name[-1],*extra)
                 path = d/(side+".csv")
                 extract(raw,path,columns)
             else:
@@ -150,8 +151,11 @@ if __name__=="__main__":
     for name in ("infer","periodic","out"):
         parser.add_argument(name,type=Path)
     parser.add_argument("--native",type=Path,help="recompute the two meshes and both short-listed candidates")
+    parser.add_argument("--capture-history",action="store_true",help="also export the grid1 zero-flow continuation")
     parser.add_argument("--baseline",type=Path,help="reuse native grid1 and grid2")
     args = parser.parse_args()
+    if args.capture_history and not args.native:
+        parser.error("--capture-history requires --native")
     if args.baseline and not args.native:
         parser.error("--baseline requires --native")
     args.out.mkdir(parents=True)

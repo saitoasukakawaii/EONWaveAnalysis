@@ -6,7 +6,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -38,7 +38,9 @@ jobs:
           python3 tools/validate_pairs.py build/wave/eon-infer build/wave/eon-periodic results/pairs \
             --native build/eon-wave-55 --baseline results
           python3 tools/validate_sparse.py build/wave/eon-infer build/wave/eon-periodic results/sparse \
-            --native build/eon-wave-55 --baseline results
+            --native build/eon-wave-55 --baseline results --capture-history
+          python3 tools/validate_refine.py build/wave/eon-infer build/wave/eon-periodic build/wave/eon-wave results/refine \
+            --driver build/eon-wave-55 --history-case results/sparse/grid1/after-raw --jobs 2
       - uses: actions/upload-artifact@v4
         with:
           name: nonlinear-55

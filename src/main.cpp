@@ -1,5 +1,6 @@
 #include "csv.hpp"
 #include "signal.hpp"
+#include "history_check.hpp"
 #include <eonwave/nonlinear.hpp>
 #include <eonwave/valve.hpp>
 #include <eonwave/alastruey.hpp>
@@ -22,7 +23,7 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--valve REFERENCE_PA] [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
-    "  [--distributed TERMINALS_CSV CT POUT_PA]\n"
+    "  [--distributed TERMINALS_CSV CT POUT_PA [--arrest FILE]]\n"
     "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
     "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n"
@@ -48,6 +49,8 @@ struct Options {
     struct TerminalFile { std::string path; double ct,pout; };
     std::optional<TerminalFile> distributed;
     Series w2;
+    std::optional<std::string> arrest;
+    std::optional<audit::Arrest> comparison;
     std::optional<std::string> matched;
     double reference=0;
     std::map<std::string,double> arrivals;
@@ -84,6 +87,7 @@ Options parse(int argc, char** argv) {
         else if (key=="--distributed")
             o.distributed=Options::TerminalFile{next(),number(next()),number(next())};
         else if (key=="--history") o.history=History{number(next()),number(next())};
+        else if (key=="--arrest") o.arrest=next();
         else if (key=="--w3") o.w3=true;
         else if (key=="--matched") {
             o.matched=next();
@@ -103,6 +107,7 @@ Options parse(int argc, char** argv) {
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
+    if (o.arrest && !o.distributed) throw std::invalid_argument("--arrest needs --distributed");
     if (o.distributed && (o.history || o.cfg.smooth))
         throw std::invalid_argument("--distributed excludes --history and periodic smoothing");
     if (o.history || o.matched || o.distributed) o.w3=true;
@@ -930,6 +935,7 @@ void report(const fs::path& dir, const Options& o, const Series& time,
               "Blank for |Pb| <= "<<valve.incident_floor_pa<<" Pa ("<<masked<<" samples).\n\n";
     }
     if (o.w3) combined_tables(dir,o,tree,combined,a.dt,out);
+    if (o.comparison) audit::write(dir,*o.comparison,*o.history,*combined.front(),a.dt,out);
     if (o.beat) beat_tables(dir,o,tree,beats,out);
     out.close();
 }
@@ -947,6 +953,12 @@ int main(int argc, char** argv) {
         auto results=calculate(argv[2],tree,opts,time,beats);
         if (opts.distributed) load_terminals(opts,time,*results.front(),tree);
         auto combined=combine(opts,tree,net,results,time,beats);
+        if (opts.arrest) {
+            Series u;
+            for (const auto& w:beats.front().beat->waves) u.push_back(w.u);
+            opts.comparison=audit::read(*opts.arrest,*results.front(),tree.front().vessel,
+                                       opts.cfg.rho,*opts.history,u);
+        }
         std::vector<NetworkBin> bins;
         if (opts.network) {
             Series frequencies;
