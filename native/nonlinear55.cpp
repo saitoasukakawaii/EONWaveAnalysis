@@ -12,11 +12,13 @@ using namespace eon::wave::csv;
 
 int main(int argc,char** argv) try {
     const bool capture=argc==8 && std::string_view(argv[7])=="--history";
-    if (argc!=7 && !capture)
-        throw std::invalid_argument("eon-wave-55 GRAPH LOADS INFLOW NEW_DIR BEATS REFINEMENT [--history]");
+    const bool matched=argc==8 && std::string_view(argv[7])=="--matched";
+    if (argc!=7 && !capture && !matched)
+        throw std::invalid_argument("eon-wave-55 GRAPH LOADS INFLOW NEW_DIR BEATS REFINEMENT [--history|--matched]");
     const auto beats=number<unsigned>(argv[5]),refine=number<unsigned>(argv[6]);
-    if (beats<2 || beats>100 || (refine!=1 && refine!=2))
-        throw std::invalid_argument("expected 2..100 beats and refinement 1 or 2");
+    if (matched && beats!=1) throw std::invalid_argument("matched run needs one beat from rest");
+    if ((!matched && (beats<2 || beats>100)) || (refine!=1 && refine!=2))
+        throw std::invalid_argument("expected 2..100 RCR beats and refinement 1 or 2");
     constexpr double rho=1050,pd=10000;
     constexpr unsigned samples=1000;
     const unsigned stride=20*refine;
@@ -36,8 +38,8 @@ int main(int argc,char** argv) try {
     }
     if (drive.size()!=samples) throw std::invalid_argument("need exactly 1000 samples");
 
-    if (capture && drive.front()!=0)
-        throw std::invalid_argument("history requires zero initial inlet flow");
+    if ((capture || matched) && drive.front()!=0)
+        throw std::invalid_argument("history and matched runs require zero initial inlet flow");
     auto cfg=YAML::Load(R"(
 blood: {rho: 1050, mu: 0.004, sigma: 0.5}
 solver: {Period: 1, Ccfl: 0.5, couplingConservativeJunctions: true}
@@ -62,7 +64,10 @@ network: []
         if (i==1) v["inlet"]="external";
         for (const auto& r:rcr) if (r.id==s.id) {
             v["outletType"]="external";
-            TerminalLoad load{r.proximal,r.distal,r.compliance,0};
+            // For the conduit reference start at rest and terminate each
+            // vessel in its reference Zc relative to the initial pressure.
+            TerminalLoad load=matched?TerminalLoad{0,r.proximal,0,pd}
+                                     :TerminalLoad{r.proximal,r.distal,r.compliance,0};
             load.validate();
             if (branch[i] || !laws.emplace(i+1,load).second)
                 throw std::invalid_argument("misplaced or duplicate terminal");
@@ -140,6 +145,13 @@ network: []
     }
     signals.close();
     history.close();
+    if (matched) {
+        auto table=output(dir/"matched_loads.csv");
+        table<<"id,zc_pa_s_m3,reference_pa\n";
+        for (std::size_t i=0;i<loads.size();++i)
+            table<<ids[i]<<','<<loads[i].law.rd<<','<<loads[i].law.reservoir<<'\n';
+        table.close();
+    }
     if (capture) {
         auto arrest=output(dir/"arrest.csv");
         arrest<<"t,p_pa,q_m3_s,max_volume_residual_m3\n";

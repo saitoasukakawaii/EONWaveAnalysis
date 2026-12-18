@@ -155,6 +155,10 @@ Combined decompose(const Analysis& inlet,const Analysis& local,const Vessel& ves
             finite(h.previous);
             h.cycle=s.p-h.pressure;
             h.flow=tail*conductance;
+            h.previous_flow=h.previous*conductance;
+            h.older_flow=h.older*conductance;
+            finite(h.previous_flow);
+            finite(h.older_flow);
             h.cycle_flow=s.q-h.flow;
             const double u=velocity.empty()?s.q/vessel.area_m2:velocity[i];
             const double corrected=u-h.flow/vessel.area_m2;

@@ -1,6 +1,7 @@
 #include "csv.hpp"
 #include "signal.hpp"
 #include "history_check.hpp"
+#include "source_tables.hpp"
 #include <eonwave/nonlinear.hpp>
 #include <eonwave/valve.hpp>
 #include <eonwave/alastruey.hpp>
@@ -23,7 +24,8 @@ namespace {
 constexpr auto usage =
     "eon-wave tree.csv signals.csv NEW_OUTPUT_DIR [--cycle N] [--rho RHO] [--bins K]\n"
     "  [--valve REFERENCE_PA] [--floor REL] [--smooth] [--timing-bound SECONDS] [--rc R C P_INF P_INITIAL]\n"
-    "  [--distributed TERMINALS_CSV CT POUT_PA [--arrest FILE]]\n"
+    "  [--distributed TERMINALS_CSV CT POUT_PA | --elastic-reservoir TERMINALS_CSV PD_PA POUT_PA]\n"
+    "  [--arrest FILE]\n"
     "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
     "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n"
@@ -49,6 +51,8 @@ struct Options {
     struct TerminalFile { std::string path; double ct,pout; };
     std::optional<TerminalFile> distributed;
     Series w2;
+    Scalar elastic_reference;
+    std::optional<ElasticReservoir> storage;
     std::optional<std::string> arrest;
     std::optional<audit::Arrest> comparison;
     std::optional<std::string> matched;
@@ -84,8 +88,13 @@ Options parse(int argc, char** argv) {
         else if (key=="--beat") o.beat=true;
         else if (key=="--nonlinear") o.nonlinear=o.beat=true;
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
-        else if (key=="--distributed")
-            o.distributed=Options::TerminalFile{next(),number(next()),number(next())};
+        else if (key=="--distributed" || key=="--elastic-reservoir") {
+            if (o.distributed) throw std::invalid_argument("choose one reservoir compliance model");
+            auto path=next();
+            const auto value=number(next()),pout=number(next());
+            if (key=="--elastic-reservoir") o.elastic_reference=value;
+            o.distributed=Options::TerminalFile{path,o.elastic_reference?0.:value,pout};
+        }
         else if (key=="--history") o.history=History{number(next()),number(next())};
         else if (key=="--arrest") o.arrest=next();
         else if (key=="--w3") o.w3=true;
@@ -107,9 +116,9 @@ Options parse(int argc, char** argv) {
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
     }
-    if (o.arrest && !o.distributed) throw std::invalid_argument("--arrest needs --distributed");
+    if (o.arrest && !o.distributed) throw std::invalid_argument("--arrest needs --distributed or --elastic-reservoir");
     if (o.distributed && (o.history || o.cfg.smooth))
-        throw std::invalid_argument("--distributed excludes --history and periodic smoothing");
+        throw std::invalid_argument("distributed reservoir excludes --history and periodic smoothing");
     if (o.history || o.matched || o.distributed) o.w3=true;
     if (o.w3) o.beat=true;
     if (!o.w3 && !o.arrivals.empty()) throw std::invalid_argument("--arrival needs W3 analysis");
@@ -709,6 +718,13 @@ void load_terminals(Options& o,const Series& time,const Analysis& inlet,
     }
     for (const auto& x:traces) if (x.q.size()!=time.size())
         throw std::invalid_argument("incomplete terminal flows");
+    if (o.elastic_reference) {
+        o.storage=elastic_reservoir(inlet,tree,traces,o.cfg.rho,*o.elastic_reference,spec.pout);
+        o.distributed->ct=o.storage->law.reference_compliance;
+        o.history=o.storage->variable.history;
+        o.w2=o.storage->variable.reservoir_pa;
+        return;
+    }
     auto result=distributed_reservoir(inlet,spec.ct,spec.pout,traces);
     o.history=std::move(result.history);
     o.w2=std::move(result.reservoir_pa);
@@ -783,12 +799,12 @@ void combined_tables(const fs::path& dir,const Options& o,const std::vector<Stat
             w2.close();
             report<<"Distributed W2 and zero-inflow history (Eqs. 10, 11, 15, 16). "
                     "Terminal RCR terms use piecewise-linear outflows with two stopped beats. "
-                    "Check the stopped run starts from the same state. Neglects flow inertia, "
-                    "viscosity and nonlinearities in the pressure reduction. CT = "
+                    "Check the stopped run starts from the same state. The reduction neglects "
+                    "flow inertia and viscous losses along the conduit. Reference CT = "
                   <<o.distributed->ct<<" m³/Pa, RT = "<<o.history->tau_s/o.distributed->ct
                   <<" Pa s/m³. ";
         } else report<<"Monoexponential zero-inflow history. Terminal RCR flow derivative terms are omitted. ";
-        report<<"History tau = "
+        report<<"Reference history tau = "
               <<o.history->tau_s<<" s and Pout = "<<o.history->outflow_pa
               <<" Pa. P(0) is the prepared inlet pressure. Previous and older exclude Pout and assume repeated cycles. "
                 "Historical velocity is zero at the inlet and Qhis/Aref downstream (Eq. 17).\n\n";
@@ -936,6 +952,8 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     }
     if (o.w3) combined_tables(dir,o,tree,combined,a.dt,out);
     if (o.comparison) audit::write(dir,*o.comparison,*o.history,*combined.front(),a.dt,out);
+    if (o.storage) tables::storage(dir,*o.storage,a.dt,o.comparison?&o.comparison->pressure:nullptr,out);
+    if (o.history && o.matched) tables::sources(dir,tree,results,combined,o.history->outflow_pa,out);
     if (o.beat) beat_tables(dir,o,tree,beats,out);
     out.close();
 }

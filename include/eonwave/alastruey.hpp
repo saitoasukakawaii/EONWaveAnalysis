@@ -1,5 +1,6 @@
 #pragma once
 #include <eonwave/wave.hpp>
+#include <array>
 
 namespace eon::wave {
 // Use the same preprocessing on both runs. A half-open, uniform beat starts
@@ -32,6 +33,7 @@ struct HistorySample {
     double pressure, previous, older, cycle; // pressure = Pout + previous + older
     double flow, cycle_flow;
     Intensity original, corrected;
+    double previous_flow{},older_flow{};
 };
 
 struct ConduitSample {
@@ -57,4 +59,35 @@ Combined decompose(const Analysis& inlet, const Analysis& local, const Vessel& v
                    double rho, double arrival_s, bool is_inlet,
                    const std::optional<History>& history, const Analysis* matched=nullptr,
                    double matched_reference_pa=0, std::span<const double> velocity={});
+// The distal capacitances stay fixed. Conduit compliance is affine
+// in the shared pressure on the physical square-root wall branch.
+struct ElasticStorage {
+    double reference_pa,reference_compliance,slope,minimum_pa;
+    double compliance(double pressure) const;
+};
+struct ElasticReservoir {
+    ElasticStorage law;
+    Distributed fixed,variable; // compliance and tau_s refer to reference_pa
+};
+ElasticReservoir elastic_reservoir(const Analysis& inlet,std::span<const Station> tree,
+                                   std::span<const TerminalTrace> terminals,double rho,
+                                   double reference_pa,double outflow_pa);
+
+// Components are always ordered as below. Work uses measured flow and
+// pulse contributions use the peak and trough of the total pressure.
+inline constexpr std::array<const char*,6> source_names{
+    "outflow","older","previous","peripheral","cardiac","vascular"};
+struct SourceSample {
+    std::array<double,6> p,q;
+};
+struct SourceSummary {
+    double mean_p{},mean_q{},pulse_pa{},work_j{};
+};
+struct SourceBeat {
+    std::vector<SourceSample> waves;
+    std::array<SourceSummary,6> summary;
+    std::size_t peak{},trough{};
+    double max_pressure_error{},max_flow_error{};
+};
+SourceBeat wave_sources(const Analysis& local,const Combined& combined,double outflow_pa);
 } // namespace eon::wave

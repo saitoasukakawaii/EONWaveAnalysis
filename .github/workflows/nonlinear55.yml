@@ -29,10 +29,12 @@ jobs:
           python3 examples/alastruey2009/inflow.py > results/q.csv
           for grid in 1 2; do
             dir="results/grid$grid"
-            build/eon-wave-55 examples/alastruey2009/arteries.csv examples/alastruey2009/loads.csv results/q.csv "$dir" 14 "$grid"
+            build/eon-wave-55 examples/alastruey2009/arteries.csv examples/alastruey2009/loads.csv results/q.csv "$dir" 14 "$grid" --history
+            build/eon-wave-55 examples/alastruey2009/arteries.csv examples/alastruey2009/loads.csv results/q.csv "results/match$grid" 1 "$grid" --matched
             build/wave/eon-wave "$dir/tree.csv" "$dir/full.csv" "$dir/analysis" --rho 1050 --nonlinear --events .01 --bins 4
           done
           python3 native/check_55.py results/grid1 results/grid2 results/nonlinear55.csv
+          python3 tools/validate_storage.py build/wave/eon-wave results/storage --raw results
           python3 tools/validate_inverse.py build/wave/eon-infer build/wave/eon-periodic results/inverse \
             --native build/eon-wave-55 --baseline results
           python3 tools/validate_pairs.py build/wave/eon-infer build/wave/eon-periodic results/pairs \
