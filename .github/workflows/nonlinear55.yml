@@ -6,7 +6,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -23,7 +23,7 @@ jobs:
       - run: |
           cmake -S native -B build -DCMAKE_BUILD_TYPE=Release -DEON_LEGACY_SST=OFF -DUSE_OpenMP=OFF \
             -DEONCARDIO1D_SOURCE_DIR="$PWD/build-1d" -DEONCARDIO0D_SOURCE_DIR="$PWD/build-0d"
-          cmake --build build --target eon-wave-55 -j2
+          cmake --build build --target eon-wave-55 eon-periodic eon-infer -j2
       - run: |
           mkdir results
           python3 examples/alastruey2009/inflow.py > results/q.csv
@@ -33,6 +33,8 @@ jobs:
             build/wave/eon-wave "$dir/tree.csv" "$dir/full.csv" "$dir/analysis" --rho 1050 --nonlinear --events .01 --bins 4
           done
           python3 native/check_55.py results/grid1 results/grid2 results/nonlinear55.csv
+          python3 tools/validate_inverse.py build/wave/eon-infer build/wave/eon-periodic results/inverse \
+            --native build/eon-wave-55 --baseline results
       - uses: actions/upload-artifact@v4
         with:
           name: nonlinear-55

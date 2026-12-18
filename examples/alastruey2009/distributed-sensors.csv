@@ -1,0 +1,12 @@
+channel,scale
+root_mid_p,10
+m3_mid_q,1e-7
+m7_mid_q,1e-7
+m15_mid_q,1e-7
+m21_mid_q,1e-7
+m27_mid_q,1e-7
+m29_mid_q,1e-7
+m42_mid_q,1e-7
+m43_mid_q,1e-7
+m46_mid_q,1e-7
+m52_mid_q,1e-7
