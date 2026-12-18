@@ -45,4 +45,43 @@ InverseResult infer_outlet(std::span<const Station> tree,std::span<const RCR> ba
                            std::span<const double> before,std::span<const double> after,
                            std::span<const Measurement> channels,double dt,
                            const InverseOptions& options={});
+
+// Each unordered pair is fitted jointly. Factors are relative to the
+// corresponding baseline distal resistance and compliance.
+struct OutletChange {
+    std::string id;
+    double rd_factor,c_factor;
+};
+struct PairFit {
+    OutletChange first,second;
+    double relative_error,weighted_rms,sensitivity_min,sensitivity_max;
+    bool bound,competitive,exchangeable;
+};
+struct PairWave {
+    FitWave joint;
+    Series first,second,interaction; // load-only changes at the second inflow
+};
+struct PairResult {
+    std::string status;
+    double signal_rms{},single_error{};
+    std::vector<PairFit> ranking;
+    std::vector<PairWave> waves;
+    std::vector<RCR> estimated; // only when resolved
+};
+PairResult infer_pair(std::span<const Station> tree,std::span<const RCR> baseline,
+                      std::span<const double> before,std::span<const double> after,
+                      std::span<const Measurement> channels,double dt,
+                      const InverseOptions& options={},double min_improvement=.05);
+
+struct SensorChoice {
+    std::size_t index;
+    bool fixed;
+    double gain,log_determinant;
+};
+// Greedy regularized D-optimal selection at the baseline. Candidate
+// measurements supply station, flow and scale only. Budget includes fixed.
+std::vector<SensorChoice> design_sensors(std::span<const Station> tree,
+    std::span<const RCR> baseline,std::span<const double> inflow,double dt,
+    std::span<const Measurement> pool,std::size_t budget,std::span<const std::size_t> fixed,
+    const InverseOptions& options={});
 } // namespace eon::wave

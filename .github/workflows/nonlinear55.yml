@@ -35,6 +35,8 @@ jobs:
           python3 native/check_55.py results/grid1 results/grid2 results/nonlinear55.csv
           python3 tools/validate_inverse.py build/wave/eon-infer build/wave/eon-periodic results/inverse \
             --native build/eon-wave-55 --baseline results
+          python3 tools/validate_pairs.py build/wave/eon-infer build/wave/eon-periodic results/pairs \
+            --native build/eon-wave-55 --baseline results
       - uses: actions/upload-artifact@v4
         with:
           name: nonlinear-55
