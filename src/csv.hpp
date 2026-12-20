@@ -34,9 +34,13 @@ struct Csv {
             pos=end+1;
         }
     }
-    explicit Csv(const char* path): input(path) {
+    template<class Path>
+    explicit Csv(const Path& path): input(path) {
         std::string line;
-        if (!std::getline(input,line)) throw std::runtime_error(std::string("cannot read ")+path);
+        if (!std::getline(input,line)) {
+            const auto name=std::filesystem::path(path).u8string();
+            throw std::runtime_error("cannot read "+std::string(name.begin(),name.end()));
+        }
         header=split(line);
         auto names=header;
         std::sort(names.begin(),names.end());

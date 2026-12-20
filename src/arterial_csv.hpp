@@ -17,7 +17,8 @@ struct TreeLabels {
     double inlet_reflection=0;
     std::vector<std::string> nodes;
 };
-inline std::vector<Station> geometry(const char* path,TreeLabels* labels=nullptr) {
+template<class Path>
+inline std::vector<Station> geometry(const Path& path,TreeLabels* labels=nullptr) {
     Csv csv(path);
     if (csv.header!=Row{"id","from","to","length_m","area_m2","c_m_s","c_source","r_from","r_to"})
         throw std::invalid_argument("invalid graph header");
@@ -51,8 +52,8 @@ inline std::vector<Station> geometry(const char* path,TreeLabels* labels=nullptr
     return tree;
 }
 
-template<class Edge>
-inline std::vector<RCR> terminals(const char* path,std::vector<Edge>& tree,const std::string& mode,double rho) {
+template<class Edge,class Path>
+inline std::vector<RCR> terminals(const Path& path,std::vector<Edge>& tree,const std::string& mode,double rho) {
     Csv csv(path);
     Row header{"id","r_pa_s_m3"};
     if (mode=="explicit") header={"id","rp_pa_s_m3","rd_pa_s_m3","c_m3_pa"};

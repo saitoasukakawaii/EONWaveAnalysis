@@ -10,7 +10,7 @@ namespace {
 constexpr auto usage="eon-heart GRAPH.csv LOADS.csv HEART.csv NEW_DIR --resistance total|distal\n"
                      "  [--beats N] [--steps N_PER_BEAT] [--stride N] [--stenoses FILE.csv]\n";
 constexpr double mmhg=133.322387415,ml=1.e-6;
-std::vector<Stenosis> read_stenoses(const char* file) {
+std::vector<Stenosis> read_stenoses(const fs::path& file) {
     Csv csv(file);
     if (csv.header!=Row{"id","length_m","area_loss","mu_pa_s","kt"})
         throw std::invalid_argument("invalid stenoses header");
@@ -21,7 +21,7 @@ std::vector<Stenosis> read_stenoses(const char* file) {
     if (data.empty()) throw std::invalid_argument("empty stenoses file");
     return data;
 }
-HeartModel read_heart(const char* file) {
+HeartModel read_heart(const fs::path& file) {
     Csv csv(file);
     if (csv.header!=Row{"parameter","value"}) throw std::invalid_argument("invalid heart header");
     Row row;
@@ -53,28 +53,34 @@ HeartModel read_heart(const char* file) {
 }
 } // namespace
 
+#ifdef _WIN32
+int wmain(int argc,wchar_t** argv) try {
+#else
 int main(int argc,char** argv) try {
-    if (argc==2 && std::string_view(argv[1])=="--help") {std::cout<<usage;return 0;}
+#endif
+    // Keep filenames native throughout reading and copying. Only options are ASCII.
+    const auto option=[&](int i){return fs::path(argv[i]).string();};
+    if (argc==2 && option(1)=="--help") {std::cout<<usage;return 0;}
     if (argc<5) {std::cerr<<usage;return 2;}
     unsigned beats=20,steps=8570,stride=1;
     std::string mode;
-    const char* lesions=nullptr;
+    const fs::path::value_type* lesions=nullptr;
     for (int i=5;i<argc;i+=2) {
-        const std::string key=argv[i];
+        const std::string key=option(i);
         if (i+1==argc) throw std::invalid_argument("missing option value");
-        if (key=="--resistance") mode=argv[i+1];
+        if (key=="--resistance") mode=option(i+1);
         else if (key=="--stenoses" && !lesions) lesions=argv[i+1];
-        else if (key=="--beats") beats=number<unsigned>(argv[i+1]);
-        else if (key=="--steps") steps=number<unsigned>(argv[i+1]);
-        else if (key=="--stride") stride=number<unsigned>(argv[i+1]);
+        else if (key=="--beats") beats=number<unsigned>(option(i+1));
+        else if (key=="--steps") steps=number<unsigned>(option(i+1));
+        else if (key=="--stride") stride=number<unsigned>(option(i+1));
         else throw std::invalid_argument("unknown option "+key);
     }
     if (mode!="total" && mode!="distal") throw std::invalid_argument("specify --resistance total or distal");
     if (!beats || !stride || steps%stride || steps/stride<3)
         throw std::invalid_argument("need positive beats, stride dividing steps and at least 3 samples");
     const auto m=read_heart(argv[3]);
-    auto tree=geometry(argv[1]);
-    auto loads=terminals(argv[2],tree,mode,m.rho);
+    auto tree=geometry(fs::path(argv[1]));
+    auto loads=terminals(fs::path(argv[2]),tree,mode,m.rho);
     std::vector<Stenosis> stenoses;
     if (lesions) stenoses=read_stenoses(lesions);
     CardiacLoop loop(tree,loads,m,steps,stenoses);

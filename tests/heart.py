@@ -48,7 +48,8 @@ def valve(x, q, dp, xi, old_q, area, length, ko, kc):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    d = Path(tmp)
+    d = Path(tmp)/"心脏 回放"
+    d.mkdir()
     graph, load = d/"graph", d/"load"
     graph.write_text("id,from,to,length_m,area_m2,c_m_s,c_source,r_from,r_to\na,0,1,.05,.0002,5,test,,\n")
     load.write_text(f"id,r_pa_s_m3,c_m3_pa\na,{rd},{c}\n")
