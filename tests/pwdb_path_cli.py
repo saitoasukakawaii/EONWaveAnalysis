@@ -12,7 +12,7 @@ sample = Path(__file__).resolve().parents[1]/"examples"/"pwdb"
 
 
 def run(data, *options, fail=False):
-    p = subprocess.run([exe, *options], text=True, input=data, capture_output=True, timeout=30)
+    p = subprocess.run([exe, *options], encoding="utf-8", input=data, capture_output=True, timeout=30)
     if fail:
         assert p.returncode == 1 and "eon-pwdb:" in p.stderr, (options, p.stderr)
         return
@@ -28,11 +28,11 @@ def parse(data):
     return list(csv.DictReader(io.StringIO(data)))
 
 
-local = run((sample/"PUA.csv").read_text(), "--pua", "--bins", "20")
+local = run((sample/"PUA.csv").read_text(encoding="utf-8"), "--pua", "--bins", "20")
 lookup = {(r["site"], r["subject"]): r for r in parse(local)}
 routes = sample/"paths.csv"
 actual = parse(run(local, "--paths", routes, "--timing-bound", ".001"))
-expected = parse(routes.read_text())
+expected = parse(routes.read_text(encoding="utf-8"))
 assert len(actual) == len(expected) == 22
 for row, route in zip(actual, expected):
     for k in ("path", "subject", "upstream", "downstream"):
@@ -89,6 +89,6 @@ with tempfile.TemporaryDirectory() as work:
                     route_head+route.replace(".25", "0"), route_head+route.replace(".8", "0"),
                     route_head+route.replace("1,X", "2,X"), route_head+route.replace(".25", "nan"),
                     route_head+route.rstrip()+",bad", route_head+route.replace("A-", "=A-")):
-        f.write_text(invalid)
+        f.write_text(invalid, encoding="utf-8")
         run(data, *opts, fail=True)
     run(data, "--paths", Path(work)/"absent", fail=True)
