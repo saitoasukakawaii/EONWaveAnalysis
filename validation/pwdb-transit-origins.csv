@@ -1,0 +1,6 @@
+site,subjects,multiple_paths,comparisons,unwrapped,wrapped,ambiguous,incompatible
+AorticRoot,1392,0,1392,1392,0,0,0
+Carotid,2556,1932,5635,2556,0,0,0
+Brachial,2334,1333,3993,1942,392,0,0
+Radial,2008,701,2709,1451,557,0,0
+Femoral,1308,0,1308,959,349,0,0

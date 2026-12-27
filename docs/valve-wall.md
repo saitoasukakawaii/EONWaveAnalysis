@@ -52,6 +52,10 @@ $$
 
 ## 2. 黏弹性壁频域传播
 
+本节用合成多正弦检验传播。另见同一管网的[实测入口与八处压力和流量](boileau37.md)。
+
+下面以固定剖面写出纵向阻抗 S。`--profile womersley` 提供[频率相关的流体阻抗](womersley.md)，管壁导纳 Y 的定义不变。有损时可用 `--match-ac` 比较固定电阻和逐频吸收的对照。
+
 依据 [Alastruey 等，2011，式 1–5、表 2](https://pmc.ncbi.nlm.nih.gov/articles/PMC3278302/)。令 $a=A-A_0$，在静息参考面积处线性化。以 $e^{i\omega t}$ 为时间约定，得
 
 $$

@@ -35,46 +35,6 @@ inline Sensors read(const char* path,const std::vector<Station>& tree) {
     return sensors;
 }
 
-// One linearization about estimated baseline mean pressure, at fixed
-// baseline RCRs. Reference pressure and outlet pressure are independent.
-inline void mean_wall(std::vector<Station>& tree,const std::vector<RCR>& loads,
-                      const Series& q,double dt,const LinearModel& model,double reference) {
-    const auto mean=solve_periodic(tree,loads,q,dt,0,model);
-    for (std::size_t i=1;i<tree.size();++i) {
-        auto& v=tree[i].vessel;
-        const double s=1+(mean.bins.front().fields[i].mid_p.real()-reference)/
-                         (2*model.rho*v.speed_m_s*v.speed_m_s);
-        if (!(s>0 && std::isfinite(s))) throw std::invalid_argument("invalid wall reference pressure");
-        v.area_m2*=s*s;
-        v.speed_m_s*=std::sqrt(s);
-    }
-    tree[0].vessel=tree[1].vessel;
-}
-
-inline void write_geometry(const std::filesystem::path& dir,const std::vector<Station>& tree,
-                           double reference,const std::vector<RCR>& loads,const char* source) {
-    auto file=output(dir/"operating.csv");
-    file<<"id,area_m2,c_m_s,reference_pa\n";
-    for (std::size_t i=1;i<tree.size();++i)
-        file<<tree[i].id<<','<<tree[i].vessel.area_m2<<','<<tree[i].vessel.speed_m_s<<','<<reference<<'\n';
-    file.close();
-    // Keep node names and the original proximal resistance when replaying.
-    Csv graph(source);
-    Row row;
-    auto edges=output(dir/"operating-tree.csv");
-    edges<<"id,from,to,length_m,area_m2,c_m_s,c_source,r_from,r_to\n";
-    for (std::size_t i=1;i<tree.size();++i) {
-        if (!graph.read(row) || row[0]!=tree[i].id) throw std::runtime_error("graph changed during inference");
-        edges<<row[0]<<','<<row[1]<<','<<row[2]<<','<<row[3]<<','<<tree[i].vessel.area_m2<<','
-             <<tree[i].vessel.speed_m_s<<",mean-wall,"<<row[7]<<','<<row[8]<<'\n';
-    }
-    edges.close();
-    auto baseline=output(dir/"baseline.csv");
-    baseline<<"id,rp_pa_s_m3,rd_pa_s_m3,c_m3_pa\n";
-    for (const auto& r:loads) baseline<<r.id<<','<<r.proximal<<','<<r.distal<<','<<r.compliance<<'\n';
-    baseline.close();
-}
-
 // Predict the separation of the first two fitted hypotheses at unused
 // channels. This function never reads any unselected observation.
 inline void suggest(const std::filesystem::path& dir,const PairResult& result,const Sensors& pool,

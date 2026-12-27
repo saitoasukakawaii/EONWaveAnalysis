@@ -9,23 +9,35 @@ struct Arrest {
     Combined reference,exponential;
 };
 
-inline Arrest read(const std::string& path,const Analysis& inlet,const Vessel& vessel,
+inline Arrest read(const std::string& path,const Analysis& inlet,std::span<const Station> tree,
                    double rho,const History& history,const Series& velocity) {
     csv::Csv f(path.c_str());
-    if (f.header!=csv::Row{"t","p_pa","q_m3_s"} &&
-        f.header!=csv::Row{"t","p_pa","q_m3_s","max_volume_residual_m3"})
-        throw std::invalid_argument("invalid arrest header");
+    const bool native=f.header==csv::Row{"t","p_pa","q_m3_s"} ||
+        f.header==csv::Row{"t","p_pa","q_m3_s","max_volume_residual_m3"};
+    if (!native) {
+        // eon-periodic uses absolute sample times and supplies every midpoint.
+        csv::Row expected{"t","root_mid_p","root_mid_q"};
+        for (const auto& station:tree) if (station.id.starts_with('m')) {
+            expected.push_back(station.id+"_mid_p");
+            expected.push_back(station.id+"_mid_q");
+        }
+        if (tree.front().id!="root" || expected.size()==3 || f.header!=expected)
+            throw std::invalid_argument("invalid arrest header");
+    }
+    const auto& vessel=tree.front().vessel;
+    const double origin=native?0:inlet.start_s;
     const auto n=inlet.samples.size();
     Arrest a;
     csv::Row row;
     while (f.read(row)) {
         const auto k=a.pressure.size();
-        if (k>=2*n || std::abs(csv::number(row[0])-k*inlet.dt)>inlet.dt*1.e-6)
+        if (k>=2*n || std::abs(csv::number(row[0])-origin-k*inlet.dt)>inlet.dt*1.e-6)
             throw std::invalid_argument("arrest time mismatch");
         if (std::abs(csv::number(row[2]))>1.e-14)
             throw std::invalid_argument("arrest requires zero inflow");
-        if (row.size()==4 && std::abs(csv::number(row[3]))>1.e-14)
+        if (native && row.size()==4 && std::abs(csv::number(row[3]))>1.e-14)
             throw std::invalid_argument("arrest volume residual exceeds tolerance");
+        if (!native) for (std::size_t j=3;j<row.size();++j) csv::number(row[j]);
         a.pressure.push_back(csv::number(row[1]));
     }
     if (a.pressure.size()!=2*n) throw std::invalid_argument("need two complete arrest beats");

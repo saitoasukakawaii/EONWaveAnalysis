@@ -2,10 +2,27 @@
 #include <eonwave/wave.hpp>
 
 namespace eon::wave {
+enum class Friction { fixed_profile, womersley };
+
+// Signed fluid-on-wall shear / cross-section mean velocity (Pa s/m).
+// Circular Newtonian tube at the supplied reference area. Re(s) >= 0.
+Complex womersley_shear_gain(Complex s, double area_m2, double rho, double viscosity);
+
+// Axial pressure drop per length divided by flow (Pa s/m^4), including
+// inertia. Use s = i*2*pi*Hz for harmonics, Re(s) >= 0 for Laplace data.
+// Only fixed_profile uses the velocity profile exponent.
+Complex longitudinal_impedance(Complex s, double area_m2, double rho, double viscosity,
+                               Friction friction, double profile=9);
+
+// Fully developed rectangular duct, same units and Laplace convention.
+// Aspect ratio is the longer side divided by the shorter side, >= 1.
+Complex rectangular_impedance(Complex s,double area_m2,double aspect_ratio,double rho,double viscosity);
+
 struct RCR {
     std::string id;
     double proximal, distal, compliance;
     Complex impedance(double hz) const;
+    Complex impedance_at(Complex s) const; // Laplace variable, Re(s) >= 0
 };
 
 // All station quantities are evaluated at the distal end of the incoming

@@ -2,6 +2,8 @@
 
 当两个 0D 末端同时改变，入口压力可能几乎抵消。给出同一 1D 动脉树前后两种状态的同步压力、流量和已知入口流量，`eon-infer --pair` 会比较一个末端和两个末端的解释能力，并报告剩余歧义。已有单出口用法见[单出口反演](inverse.md)。
 
+关于单次几何更新与迭代选项的区别，见[平均压力工作点](mean-wall.md)。
+
 ## 文献和本项目的扩展
 
 沿用 [Alastruey 等的末端参数估计研究（2008）](https://kclpure.kcl.ac.uk/portal/en/publications/lumped-parameter-outflow-models-for-1-d-blood-flow-simulations-ef/)、[55 段波传播模型（2009）](https://doi.org/10.1007/s10665-009-9275-1)及[波形影响因素分析（2012）](https://doi.org/10.1007/s10665-012-9555-z)。平均压力下的线性化依据 [Willemet 与 Alastruey（2015）的管壁关系](https://pmc.ncbi.nlm.nih.gov/articles/PMC4286649/)。更多研究见[作者论文目录](http://haemod.uk/publications)。双出口搜索、测点设计、判定规则和以下扰动试验由本项目实现。入口采用对 2009 年图示的解析近似，均值为 93 mL/s。

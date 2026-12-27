@@ -13,7 +13,7 @@ constexpr auto usage=
     "  [--floor REL] [--limit N] [--via NODE] [--paths]\n"
     "  or --rcr loads.csv --resistance total|distal|explicit (--drive incident.csv | --inflow flow.csv) [--substeps N]\n"
     "  or --loads loads.csv --resistance total|distal|explicit|pure (--drive incident.csv | --inflow flow.csv)\n"
-    "     [--wall-time S] [--walls walls.csv] [--mu PA_S] [--profile M] [--substeps N] [--beats N]\n";
+    "     [--wall-time S] [--walls walls.csv] [--mu PA_S] [--profile M|womersley] [--substeps N] [--beats N] [--shifted-cq]\n";
 
 std::vector<TrackEdge> graph(const char* path) {
     Csv csv(path);
@@ -145,7 +145,7 @@ void write_rcr(const fs::path& dir,const RcrTrace& trace,const std::vector<Track
 
 void run_dispersive(const char* geometry_file,const char* load_file,const std::string& mode,
                     const fs::path& dir,const TrackSettings& o,const LinearModel& model,
-                    Drive& drive,std::size_t substeps,std::size_t beats) {
+                    Drive& drive,std::size_t substeps,std::size_t beats,bool shifted) {
     if (mode!="total" && mode!="distal" && mode!="explicit" && mode!="pure")
         throw std::invalid_argument("expected --resistance total, distal, explicit or pure");
     TreeLabels labels;
@@ -166,7 +166,7 @@ void run_dispersive(const char* geometry_file,const char* load_file,const std::s
         drive.p[i]=drive.p[i%period];
     }
     const DispersiveSettings settings{model,o.probe,o.fraction,drive.flow,
-                                      labels.inlet_reflection,substeps,o.reflections};
+                                      labels.inlet_reflection,substeps,o.reflections,shifted};
     auto trace=track_dispersive(tree,loads,drive.p,drive.dt,settings);
     drive.p=std::move(trace.incident);
     write_waves(dir,trace,drive);
@@ -223,11 +223,14 @@ void run_dispersive(const char* geometry_file,const char* load_file,const std::s
     auto report=output(dir/"report.md");
     report<<"# Dispersive wave tracking\n\nLinear 1D Kelvin-Voigt vessels, "<<mode
           <<" terminal loads. Density "<<model.rho<<" kg/m^3, dynamic viscosity "<<model.viscosity
-          <<" Pa s, profile exponent "<<model.profile<<". Resting state and constant downstream reference.\n\n"
+          <<(model.friction==Friction::womersley?" Pa s, velocity profile ":" Pa s, profile exponent ");
+    write_profile(report,model)<<". Resting state and constant downstream reference.\n\n"
           <<"Source "<<o.source<<(drive.flow?" prescribed flow":" injected pressure")
           <<", inlet reflection "<<(drive.flow?1:labels.inlet_reflection)<<". Probe at "<<o.fraction
           <<" of edge "<<o.probe<<". Directional pressures use the dynamic characteristic impedance.\n\n"
-          <<"BDF2 convolution quadrature, FFT size "<<trace.fft_size<<", sampling rate "<<1/drive.dt
+          <<(shifted?"Shifted BDF2 convolution quadrature on elastic vessels, standard BDF2 on Voigt vessels":
+                     "BDF2 convolution quadrature")
+          <<", FFT size "<<trace.fft_size<<", sampling rate "<<1/drive.dt
           <<" Hz, substep "<<drive.dt/substeps<<" s. Linear input interpolation. "
             "Refine the time step to check numerical dispersion and front smoothing.\n\n"
           <<"Conduit uses frequency-matched outlets. Single and repeated count only peripheral returns. "
@@ -290,7 +293,7 @@ int main(int argc,char** argv) try {
     const char *drive=nullptr,*inflow=nullptr,*rcr=nullptr;
     std::string resistance;
     std::optional<std::size_t> substeps;
-    bool dispersive=false;
+    bool dispersive=false,shifted=false;
     std::size_t beats=1;
     LinearModel model;
     for (int i=7;i<argc;++i) {
@@ -298,6 +301,7 @@ int main(int argc,char** argv) try {
         if (arg=="--paths") { paths=true; continue; }
         if (arg=="--reflections") { o.reflections=true; continue; }
         if (arg=="--dispersive") { dispersive=true; continue; }
+        if (arg=="--shifted-cq") { dispersive=shifted=true; continue; }
         if (++i>=argc) throw std::invalid_argument("missing option value");
         if (arg=="--via") o.via=argv[i];
         else if (arg=="--floor") { o.floor=number(argv[i]); pruning=true; }
@@ -310,7 +314,7 @@ int main(int argc,char** argv) try {
         else if (arg=="--wall-time") { model.wall_time_s=number(argv[i]); dispersive=true; }
         else if (arg=="--walls") { walls(argv[i],model); dispersive=true; }
         else if (arg=="--mu") { model.viscosity=number(argv[i]); dispersive=true; }
-        else if (arg=="--profile") { model.profile=number(argv[i]); dispersive=true; }
+        else if (arg=="--profile") { set_profile(model,argv[i]); dispersive=true; }
         else if (arg=="--beats") { beats=number<std::size_t>(argv[i]); dispersive=true; }
         else if (arg=="--resistance") resistance=argv[i];
         else if (arg=="--substeps") substeps=number<std::size_t>(argv[i]);
@@ -328,7 +332,7 @@ int main(int argc,char** argv) try {
             throw std::invalid_argument("dispersive mode requires loads and a drive without path options");
         if (inflow) input=read_drive(inflow,o.horizon_s,true);
         model.rho=o.rho;
-        run_dispersive(argv[1],rcr,resistance,dir,o,model,input,substeps.value_or(1),beats);
+        run_dispersive(argv[1],rcr,resistance,dir,o,model,input,substeps.value_or(1),beats,shifted);
         return 0;
     }
     auto edges=graph(argv[1]);

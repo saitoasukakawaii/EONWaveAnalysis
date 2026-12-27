@@ -1,6 +1,86 @@
 # EONWaveAnalysis
 
-用于 0D–1D 心血管模型的离线波分析。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，流量以从根部流向末端为正。
+用于 0D–1D 心血管模型的离线波分析，也可检查三维移动网格的开口输送。C++20 库 `EON::WaveAnalysis` 和命令行 `eon-wave` 共用同一组计算函数，运行时仅依赖 C++ 标准库。采用 SI 单位，管树流量以从根部流向末端为正。
+
+## 开发中 · 非线性传播与周期收敛
+
+`eon-periodic --third-order` 保留线性和二阶结果，附加[三阶解和增量检查](docs/third-order.md)。`--drive-bins` 单独设置入口频带。[九段动脉的 68 拍复算](docs/jcj9.md)中，三阶把整拍流量误差从二阶的 0.434% 降至 0.127%。[公开基准](validation/cubic.svg)中 ADAN56 保留 64 阶时，12 处平均流量误差对 FVM 从 1.79% 升至 2.28%。建议结合入口频带和各阶增量判断。
+
+两种修正均支持分段 Voigt 壁。[37 段硅胶管网](docs/voigt37.md)的八处实测流量中，三阶解从弹性壁换成 Voigt 壁后，第 5–20 次谐波的平均幅值误差从 8.72% 降到 4.58%。固定 Voigt 壁，整拍 RMS 误差从线性的 13.35% 升至三阶的 13.60%。
+
+[58 个 Voigt 直管算例](docs/voigt-tube.md)用正负双频激励和非线性时域解检验各阶修正。另提供实验性 C++ 接口 [`solve_harmonic_balance`](include/eonwave/harmonic_balance.hpp)，求解非线性周期响应并将乘积网格的采样点数加倍以复核残差。残差收敛后仍需检查空间网格和谐波截断误差。
+
+`eon-periodic --observations FILE.csv --fit-bins 20 --clock-bound .005` 直接在[原始观测时刻](docs/observations.md)比较模型，对所有站点和模型施加同一时移。上述八站平均流量误差在 ±5 ms 内始终以线性更小，压力的排序随时移改变。
+
+## 开发中 · 压力–面积拟合与传播时间
+
+`eon-wave --wall-fit --bins 20 --timing-bound .001` 从同步压力与面积估计[壁面刚度、黏弹时间和环功](docs/wall-fit.md)，同时报告 ±1 ms 的时差影响。原有分波继续使用声明的参数。
+
+`eon-pwdb --pua` 可直接分析[26 条离线样例](examples/pwdb/README.md)。[全库复算](docs/pwdb-speed.md)覆盖 56,862 条单站记录和 48,114 组路径。[局部波速](validation/pwdb-wall.svg)与设定值的差很小，仍有 18,172 条记录在时差试验中出现黏性项变号。[路径对照](validation/pwdb-speed.svg)逐项检查时间起点、截断与波足选取。
+
+`eon-pwdb --paths examples/pwdb/paths.csv --timing-bound .001` 从上述输出读取[各站波足和独立的周期起点](docs/pwdb-paths.md)，报告有符号时差及波速范围。额外的[起点对照](validation/pwdb-path-clocks.svg)发现 260 组的波速可改变 10% 以上，其中 234 组位于桡至股路径。
+
+[归档波足复算](docs/pwdb-transit.md)追踪了 1,510 组超过 10 ms 的偏差。恢复跨拍信息和原始压力后，48,114 组中有 48,086 组与公开时差相差不超过 1 µs。在重建输入上[直接运行作者的时间检测程序](docs/pwdb-transit.md#matlab-直接复核)时有 48,110 组达到该标准。[基线试验](validation/pwdb-transit.svg)说明交叉读取基线时，时差会受单通道压力零点影响。复算与默认波速估计分开。
+
+## 开发中 · PWDB 标志点与读数精度
+
+`eon-pwdb --a3` 按 [Charlton 等的表 A3](docs/pwdb-landmarks.md)区分早期拐点和第一峰。`--a3-archive` 单列作者归档的拐点回退规则。原来的严格双峰和肩峰列保留。[90 条离线样例](examples/pwdb)可直接运行。
+
+[八组共同样本](validation/pwdb.svg)共 55,439 条。仅换用归档回退，增强指数平均绝对差在 CSV 和 MAT 上分别为 1.375 与 0.023 个百分点。双精度下仍有 27 条超过 10 个百分点。
+
+`eon-pwdb --a3-replay` 从原始 MAT 波形[恢复归档压力](docs/pwdb-replay.md)，复现全部 56,208 条有效记录的六个标志点及另 654 条缺失。改用整数比较极值后，有 36 条的增强指数变化超过 10 个百分点。[两个变号实例](validation/pwdb-replay.svg)说明复算值如何受末位舍入和时间起点影响。
+
+## 开发中 · 压力和流量的逐频分波
+
+`eon-wave --separate-ac MU_PA_S` 按[复特征阻抗](docs/separation.md)分离前后向波，检查净功率和相互作用。`--timing-bound S` 同时报告逐频反射系数模和整拍方向压力 RMS 的时差范围。默认表仍用实数阻抗。
+
+在[八处硅胶管网实测记录](validation/separation.svg)上，固定实阻抗和九次剖面加 Voigt 壁的反向压力 RMS 均值分别为 802.50 和 768.99 Pa。实验没有独立方向波测量。[直管边界对照](docs/ac-boundary.md)另用已知出口和网格加密验证反射的幅相。
+
+## 开发中 · 三维破口的守恒、方向与压力功
+
+`eon-wave --opening-ledger` 逐步检查[两个切面与可动壁之间的体积余额](docs/ale.md)。`--cuts` 分解整拍压力功，`--compare-families` 比较相同开口在不同网格上的判向余量。合成双腔的 8 处对照中，有 7 处在所有受测时空网格上都从真腔流向假腔。改变末端负载后，远端只有一套网格能判向，综合结论为**未定**。
+
+`--fit-law` 检查非负阻力、惯性和二次损失能否同时解释均压、做功与波形。侧支接真腔时，远端净输送为正，平均压差为负。有些网格下，所有固定的两侧流量加权平均都无法同时匹配均压与做功。
+
+[独立复算与输入格式](examples/ale/README.md) · [局部加密和编号试验](docs/ale-refinement.md) · [三维弱形式与能量](docs/ale-weak.md) · [孔口定律的适用范围](docs/ale-law.md) · [图模型对照](docs/ale-graph.md)
+
+![合成双腔的两侧输送、步长敏感性、压力功和图模型误差](validation/ale.svg)
+
+## 开发中 · 双腔压差与整拍交换
+
+`eon-wave --pressure-pairs` 直接分析多拍压力记录，核对相对时差和差分零点偏差对压差符号的影响。[TBADFlow 体外导管压力](docs/tbadflow.md)的 12 个对照值均与论文的一位小数相符。在原始时钟下，15 对测点的平均波形均保持整拍同号。允许 5 ms 相对时差后，仅 6 对能保证这一点。
+
+`eon-graph --period T --samples N` 输出[整拍流量、正反向交换体积及积分误差界](docs/graph-cycle.md)。可选的 `--orifices` 采用谐波平衡计算双向孔口损失。[双腔合成研究](docs/paired.md)展示留出检验与位置加密。一例真实位置为 198 mm 的开口，双通道线性模型误判为 150 mm。加入二次压降和测点后，2.4 mm 网格仍有 12 个相容位置。
+
+[导管压差统计](validation/tbadflow-sites.csv) · [双腔原生数据与生成方法](examples/paired/README.md) · [定位对照图](validation/paired.svg)
+
+## 开发中 · 变径管网、平均压力和实测验证
+
+`eon-periodic --ends` 提供[每段两端的压力、流量和可选截面](docs/periodic.md#管段两端的波形)。在[颈总动脉、胸主动脉和分叉算例](docs/elastic.md)中，胸主动脉二阶压降与一维 FVM 和三维解的 RMS 差异分别为 1.17% 和 7.03%。[对照图](validation/elastic.svg)和[论文时钟核对](validation/elastic-clock.csv)同时展示参照选择及周期起点带来的差异。
+
+`eon-periodic --second-order` 在弹性或 Voigt 管树上附加一次[二阶频域修正](docs/second-order.md)。[ADAN56 的 12 处中点](docs/adan56.md)对公开 FVM 的平均压力、流量 RMS 误差，从平均压力线性解的 1.57%、4.09% 降至 0.64%、1.79%。六种数值参照中 STM 的两项误差上升。[对照图](validation/adan56.svg)和[频带、网格敏感性](validation/adan56-summary.csv)保留这一差异。`--sites FILE.csv` 支持[按站点导出](docs/periodic.md#选择输出测点)。
+
+`eon-graph` 求解[有环频域网络和变径段](docs/harmonic-graph.md)，区分开口交换与共享膜片位移，逐频核算流量和功率。附[双腔示例](examples/graph)、[锥形颈动脉解析解](validation/taper.csv)及[九段非线性时域对照](docs/graph9.md)。
+
+`eon-periodic` 和 `eon-infer` 可用 [`--mean-wall PA`](docs/mean-wall.md) 在平均压力下迭代更新几何与波速，保留原始负载。以 [Boileau 等公开的 37 段硅胶管网实验](https://doi.org/10.6084/m9.figshare.1586944.v1)为参照，固定九次剖面和 Voigt 壁的八处平均 RMS 误差在更新前后分别为压力 3.22% 和 2.50%、流量 14.14% 和 13.35%。胸主动脉 II 的流量误差仍为 24.01%。
+
+[实测对照和复算](docs/boileau37.md) · [公开数据及许可](examples/boileau2015/README.md) · [逐测点误差](validation/boileau37.csv) · [时钟敏感性](validation/boileau37-timing.csv)
+
+![37 段硅胶管网的压力和流量实测对照](validation/boileau37.svg)
+
+## 开发中 · 非定常摩擦、末端反射与壁面剪切
+
+`eon-track --loads … --shifted-cq` 提取弹性段的整步传播时延。[Boileau 单脉冲算例](docs/single-pulse.md)中，在 1 ms 步长、9 m 测点，黏性压力与独立线性时域解的相对 L² 差从 64.47% 降至 0.0199%。另附[六组公开数值解](validation/single-archive.csv)与[55 段树的多频验证](validation/shifted-harmonic.csv)。
+
+`eon-periodic`、`eon-graph`、`eon-track --loads` 和 `eon-infer` 支持 `--mu .004 --profile womersley`。`eon-periodic --match-ac` 额外输出逐频吸收的末端对照。55 段算例中，固定电阻和逐频匹配在第 27 段的压力均方根差为 496.43 Pa。
+
+`eon-wave --wss .004` 从一拍流量重建轴向剪切应力、TAWSS 和 OSI。在 41 单元弹性直管算例中，频域重建与同一圆管模型的 1D 时域剪切相差 0.01755%（相对 L²），26.1% 的采样点上剪切与平均流速方向相反。
+
+[方法、文献与复算](docs/womersley.md) · [直管数据](examples/womersley) · [三套网格](validation/womersley-shear.csv) · [37 段与 55 段比较](validation/womersley-networks.csv)
+
+![管中点平均流速与壁面剪切](validation/womersley.svg)
+
+[两点时延](docs/pulse.md)使用原始采样网格上的循环互相关，重复峰产生歧义时不报相关波速。[停流比较](docs/periodic.md)可将 `eon-periodic` 输出的 `arrest.csv` 直接传给 `eon-wave --arrest`。
 
 ## 0.21 压力依赖顺应性和波源分解
 
@@ -200,6 +280,8 @@ python3 examples/generate.py > build/signals.csv
 | 结果文件 | 包含内容 |
 |---|---|
 | `waves.csv` | 压力与流量分离、增量、净波强和方向波强、增量波功率、水力功率、根部储库压和超额压 |
+| `ac_sites.csv`、`ac_modes.csv`、`ac_waves.csv` | 启用 [`--separate-ac`](docs/separation.md) 时的同带宽 RMS、功率分解、复系数与零均值方向波 |
+| `ac_loads.csv` | 另给 [`--ac-load ID DISTANCE_M`](docs/ac-boundary.md) 时，均匀段下游负载的阻抗、两种反射系数及时差范围 |
 | `stations.csv` | 波速与来源、特征阻抗、反射幅度比、反向与正向增量波功率累计比、理论反射与透射、各子支分得的入射功率比例 |
 | `spectrum.csv` | 压力流量复谱、频域输入阻抗和反射系数的实部、虚部、幅值、相位与相对时序误差界 |
 | `propagation.csv` | 最近已测上游至本点的复透射率、原始和分叉修正衰减、相位时延、相速度频散、相位残差 |
@@ -250,4 +332,4 @@ Analysis postprocess(const Series& t, const Series& p, const Series& q) {
 }
 ```
 
-详细接口见 [wave.hpp](include/eonwave/wave.hpp)，公式、相位约定、验收值和限制见 [分析方法](docs/methods.md)。常规测试使用解析信号、合成树和仿照 PWDB 格式生成的样本。公开虚拟受试者压力回归由独立工作流执行。未进行患者数据、临床或完整求解器联合验证。
+详细接口见 [wave.hpp](include/eonwave/wave.hpp)，公式、相位约定、验收值和限制见 [分析方法](docs/methods.md)。常规测试包括解析信号、合成树、公开管网算例和两种精度的 PWDB 样本。独立工作流核对公开模拟人群的全库 CSV 压力。适用范围以各项验证说明为准，未开展临床验证。

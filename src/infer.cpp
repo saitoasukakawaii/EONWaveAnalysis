@@ -10,11 +10,17 @@ namespace {
 constexpr auto usage=
     "eon-infer GRAPH LOADS BEFORE AFTER CHANNELS NEW_DIR --resistance total|distal|explicit\n"
     "  [--fit rd|c|both] [--bins K] [--ac] [--lower R] [--upper R] [--min-signal S]\n"
-    "  [--max-error E] [--tie E] [--rho RHO] [--mu MU] [--profile M] [--wall-time S] [--walls CSV]\n"
-    "  [--pair [--min-improvement E] [--suggest POOL]] [--wall-reference PA]\n"
+    "  [--max-error E] [--tie E] [--rho RHO] [--mu MU] [--profile M|womersley] [--wall-time S] [--walls CSV]\n"
+    "  [--pair [--min-improvement E] [--suggest POOL]] [--wall-reference PA|--mean-wall PA] [--pout PA]\n"
     "  [--sparse K [--score-gap G]]  Compare 0..K outlets (K=1..3), scales are sample SDs.\n"
     "eon-infer --design GRAPH LOADS INFLOW POOL NEW_DIR --budget N [--fixed CHANNEL] --resistance MODE\n"
     "  Supply one aligned beat per state with t,root_mid_q and columns selected by channel,scale.\n";
+
+void report_model(std::ostream& report,const LinearModel& model) {
+    report<<"\nDensity "<<model.rho<<" kg/m^3, viscosity "<<model.viscosity<<" Pa s, velocity profile ";
+    write_profile(report,model)<<", wall time "<<model.wall_time_s<<" s, "<<model.wall_overrides_s.size()
+                               <<" wall overrides, downstream pressure "<<model.outflow_pa<<" Pa.\n\n";
+}
 
 struct Signals {
     Series time,flow;
@@ -70,7 +76,7 @@ void write_estimate(const fs::path& dir,const std::vector<RCR>& estimated,const 
 
 void select_sensors(const fs::path& dir,const char* graph,const char* path,const Row& names,const Row& fixed,
                     std::vector<Station>& tree,const std::vector<RCR>& loads,
-                    const std::vector<Measurement>& channels,std::size_t budget,const InverseOptions& o,Scalar reference) {
+                    const std::vector<Measurement>& channels,std::size_t budget,const InverseOptions& o,OperatingWall& wall) {
     Csv input(path);
     if (input.header!=Row{"t","q_m3_s"}) throw std::invalid_argument("design expects t,q_m3_s");
     Row row;
@@ -86,10 +92,10 @@ void select_sensors(const fs::path& dir,const char* graph,const char* path,const
             throw std::invalid_argument("nonuniform design beat");
     std::vector<std::size_t> pinned;
     for (const auto& name:fixed) pinned.push_back(std::find(names.begin(),names.end(),name)-names.begin());
-    if (reference) layout::mean_wall(tree,loads,q,dt,o.model,*reference);
+    wall.apply(tree,loads,q,dt,o.model);
     const auto selected=design_sensors(tree,loads,q,dt,channels,budget,pinned,o);
     if (!fs::create_directories(dir)) throw std::invalid_argument("output exists");
-    if (reference) layout::write_geometry(dir,tree,*reference,loads,graph);
+    wall.write(dir,tree,loads,graph);
     auto file=output(dir/"channels.csv"),ranking=output(dir/"design.csv");
     file<<"channel,scale\n";
     ranking<<"step,channel,scale,fixed,logdet_gain,logdet\n";
@@ -109,13 +115,15 @@ void select_sensors(const fs::path& dir,const char* graph,const char* path,const
           <<"drive. Global optimality and unique localization are not guaranteed.\n\n"
           <<"Period "<<dt*q.size()<<" s. Harmonics "<<(o.include_mean?0:1)<<" to "<<o.harmonics
           <<". Use channels.csv directly with eon-infer on matching measurements.\n";
+    report_model(report,o.model);
+    wall.report(report);
     report.close();
     std::cout<<"Selected "<<selected.size()<<" channels\n";
 }
 
 void write_pair(const fs::path& dir,const PairResult& result,const Row& names,const Signals& a,
                 const Signals& b,const std::vector<Station>& tree,const std::vector<RCR>& loads,
-                const InverseOptions& o,double dt,double improvement,const std::string& fit) {
+                const InverseOptions& o,double dt,double improvement,const std::string& fit,const OperatingWall& wall) {
     if (!fs::create_directories(dir)) throw std::invalid_argument("output exists");
     auto status=output(dir/"status.csv");
     status<<"status,signal_rms,competitive_count,first_id,second_id,single_error,pair_error,improvement\n";
@@ -170,6 +178,8 @@ void write_pair(const fs::path& dir,const PairResult& result,const Row& names,co
               <<"after subtracting both isolated load effects and the change in drive.\n";
     }
     if (result.estimated.empty()) report<<"\nNo unique accepted pair. No replacement loads were written.\n";
+    report_model(report,o.model);
+    wall.report(report);
     report.close();
     std::cout<<result.status<<", "<<rank<<" pairs, "<<count<<" competitive\n";
 }
@@ -185,7 +195,7 @@ std::string label(const SparseFit& row) {
 
 void write_sparse(const fs::path& dir,const SparseResult& result,const Row& names,const Signals& a,
                   const Signals& b,const std::vector<Station>& tree,const std::vector<RCR>& loads,
-                  const InverseOptions& o,double dt,double gap) {
+                  const InverseOptions& o,double dt,double gap,const OperatingWall& wall) {
     if (!fs::create_directories(dir)) throw std::invalid_argument("output exists");
     const auto& list=result.ranking;
     const auto tied=std::count_if(list.begin(),list.end(),[](const auto& r){return r.competitive;});
@@ -255,6 +265,8 @@ void write_sparse(const fs::path& dir,const SparseResult& result,const Row& name
           <<"They exclude uncertainty in the site selection and systematic model mismatch. "
           <<"Check alternative subsets and held-out waves before interpreting the result.\n";
     if (!accepted) report<<"\nNo replacement loads were written.\n";
+    report_model(report,o.model);
+    wall.report(report);
     report.close();
     std::cout<<result.status<<", "<<list.size()<<" subsets, "<<tied<<" competitive\n";
 }
@@ -268,7 +280,8 @@ int main(int argc,char** argv) try {
     bool pair=false;
     Row fixed;
     std::size_t budget=0;
-    Scalar threshold,reference,gap;
+    Scalar threshold,gap;
+    OperatingWall wall;
     std::optional<unsigned> sparse;
     const char* suggest=nullptr;
     std::string mode,fit="both";
@@ -283,7 +296,8 @@ int main(int argc,char** argv) try {
         else if (flag=="--sparse") sparse=number<unsigned>(argv[i]);
         else if (flag=="--score-gap") gap=number(argv[i]);
         else if (flag=="--fixed") fixed.push_back(argv[i]);
-        else if (flag=="--wall-reference") reference=number(argv[i]);
+        else if (flag=="--wall-reference" || flag=="--mean-wall") wall.set(flag,argv[i]);
+        else if (flag=="--pout") o.model.outflow_pa=number(argv[i]);
         else if (flag=="--suggest") suggest=argv[i];
         else if (flag=="--min-improvement") threshold=number(argv[i]);
         else if (flag=="--resistance") mode=argv[i];
@@ -296,7 +310,7 @@ int main(int argc,char** argv) try {
         else if (flag=="--tie") o.tie=number(argv[i]);
         else if (flag=="--rho") o.model.rho=number(argv[i]);
         else if (flag=="--mu") o.model.viscosity=number(argv[i]);
-        else if (flag=="--profile") o.model.profile=number(argv[i]);
+        else if (flag=="--profile") set_profile(o.model,argv[i]);
         else if (flag=="--wall-time") o.model.wall_time_s=number(argv[i]);
         else if (flag=="--walls") walls(argv[i],o.model);
         else throw std::invalid_argument("unknown option "+flag);
@@ -307,8 +321,7 @@ int main(int argc,char** argv) try {
     else if (fit=="c") o.fit=FitParameter::compliance;
     else if (fit!="both") throw std::invalid_argument("expected --fit rd, c or both");
     if ((design && (pair || sparse)) || (sparse && pair) || (gap && !sparse) ||
-        (!design && (budget || !fixed.empty())) || ((threshold || suggest) && !pair) ||
-        (reference && !pair && !design && !sparse))
+        (!design && (budget || !fixed.empty())) || ((threshold || suggest) && !pair))
         throw std::invalid_argument("incompatible design, pair or sparse flags");
     auto tree=geometry(argv[design?2:1]);
     auto loads=terminals(argv[design?3:2],tree,mode,o.model.rho);
@@ -316,7 +329,7 @@ int main(int argc,char** argv) try {
     auto& names=sensors.names;
     auto& channels=sensors.channels;
     if (design) {
-        select_sensors(dir,argv[2],argv[4],names,fixed,tree,loads,channels,budget,o,reference);
+        select_sensors(dir,argv[2],argv[4],names,fixed,tree,loads,channels,budget,o,wall);
         return 0;
     }
     const auto a=read_beat(argv[3],names,channels,true),b=read_beat(argv[4],names,channels,false);
@@ -328,26 +341,26 @@ int main(int argc,char** argv) try {
                    std::abs(b.time[i]-b.time[i-1]-dt)>dt*1e-6)))
             throw std::invalid_argument("expected aligned uniform time grids");
 
+    wall.apply(tree,loads,a.flow,dt,o.model);
     if (sparse) {
-        if (reference) layout::mean_wall(tree,loads,a.flow,dt,o.model,*reference);
         const double cutoff=gap.value_or(6.);
         const auto result=infer_sparse(tree,loads,a.flow,b.flow,channels,dt,*sparse,o,cutoff);
-        write_sparse(dir,result,names,a,b,tree,loads,o,dt,cutoff);
-        if (reference) layout::write_geometry(dir,tree,*reference,loads,argv[1]);
+        write_sparse(dir,result,names,a,b,tree,loads,o,dt,cutoff,wall);
+        wall.write(dir,tree,loads,argv[1]);
         return 0;
     }
     if (pair) {
         const auto pool=suggest?layout::read(suggest,tree):layout::Sensors{};
-        if (reference) layout::mean_wall(tree,loads,a.flow,dt,o.model,*reference);
         const auto gain=threshold.value_or(.05);
         const auto joint=infer_pair(tree,loads,a.flow,b.flow,channels,dt,o,gain);
-        write_pair(dir,joint,names,a,b,tree,loads,o,dt,gain,fit);
-        if (reference) layout::write_geometry(dir,tree,*reference,loads,argv[1]);
+        write_pair(dir,joint,names,a,b,tree,loads,o,dt,gain,fit,wall);
+        wall.write(dir,tree,loads,argv[1]);
         if (suggest) layout::suggest(dir,joint,pool,sensors,tree,loads,b.flow,dt,o);
         return 0;
     }
     auto result=infer_outlet(tree,loads,a.flow,b.flow,channels,dt,o);
     if (!fs::create_directories(dir)) throw std::invalid_argument("output exists");
+    wall.write(dir,tree,loads,argv[1]);
     const auto competing=std::count_if(result.ranking.begin(),result.ranking.end(),
                                        [](const auto& r){return r.competitive;});
     auto summary=output(dir/"status.csv");
@@ -385,10 +398,10 @@ int main(int argc,char** argv) try {
           <<result.signal_rms<<". "<<competing<<" competitive candidates.\n\n"
           <<"Two periodic states, "<<a.time.size()<<" samples per beat, dt "<<dt<<" s. Harmonics "
           <<(o.include_mean?0:1)<<" to "<<o.harmonics<<". Fit "<<fit<<" at fixed Rp. Resistance convention "
-          <<mode<<". Factor limits "<<o.lower<<" to "<<o.upper<<".\n\n"
-          <<"Density "<<o.model.rho<<" kg/m^3, viscosity "<<o.model.viscosity<<" Pa s, profile "
-          <<o.model.profile<<", wall time "<<o.model.wall_time_s<<" s, "<<o.model.wall_overrides_s.size()
-          <<" wall overrides.\n\nSignal threshold "<<o.min_signal<<", maximum relative error "
+          <<mode<<". Factor limits "<<o.lower<<" to "<<o.upper<<".\n";
+    report_model(report,o.model);
+    wall.report(report);
+    report<<"Signal threshold "<<o.min_signal<<", maximum relative error "
           <<o.max_error<<", tie tolerance "<<o.tie<<". These are decision rules, not confidence levels.\n\n";
     for (std::size_t j=0;j<channels.size();++j)
         report<<"- "<<names[j]<<" scale "<<channels[j].scale<<(channels[j].flow?" m^3/s":" Pa")<<'\n';

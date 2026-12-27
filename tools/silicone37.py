@@ -2,7 +2,9 @@
 import math
 
 
-def mesh(dest, n, vessels, rho):
+def mesh(dest, n, vessels, rho, *, split_all=False):
+    if n < 1 or n % 2 != 1:
+        raise ValueError("an odd number of pieces is needed for midpoint sampling")
     folder = dest/str(n)
     folder.mkdir()
     ends, midpoints = {"0":"in"}, {}
@@ -13,7 +15,7 @@ def mesh(dest, n, vessels, rho):
         for v in vessels:
             i, parent = v["id"], ends[v["parent"]]
             rin, rout = float(v["r_in_mm"])*.001, float(v["r_out_mm"])*.001
-            count = n if rin!=rout else 1
+            count = n if split_all or rin!=rout else 1
             for j in range(count):
                 name = f"{i}_{j+1}"
                 fraction = (j+.5)/count

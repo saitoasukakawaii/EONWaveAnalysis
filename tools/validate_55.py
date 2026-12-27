@@ -95,7 +95,8 @@ for name, mode, mu in [("baseline", "total", 0), ("alternative", "distal", 0), (
     subprocess.run([wave, case/"tree.csv", case/"full.csv", dest/"paired", "--rho", "1050",
                     "--matched", case/"matched.csv", "0", "--history", params["tau_s"], "0"], check=True)
     subprocess.run([wave, case/"tree.csv", case/"driven.csv", dest/"distributed", "--rho", "1050",
-                    "--valve", "0", "--distributed", case/"terminal.csv", params["ct"], "0"], check=True)
+                    "--valve", "0", "--distributed", case/"terminal.csv", params["ct"], "0",
+                    "--arrest", case/"arrest.csv"], check=True)
     valve = rows(dest/"distributed"/"valve.csv")
     rv = values(valve, "rv")
     root = next(iter(vessels.values()))
@@ -116,6 +117,9 @@ for name, mode, mu in [("baseline", "total", 0), ("alternative", "distal", 0), (
         w2 = [r for r in csv.DictReader(file) if r["id"] == "root"]
     history = values(w2, "history_pa")+values(w2, "history_next_pa")
     check(len(history)==len(arrested)==2000, "stopped beat length")
+    audit = rows(dest/"distributed"/"history_check.csv")
+    check(values(audit, "arrest_pa")==values(arrested, "root_mid_p") and
+          values(audit, "w2_pa")==history, "inconsistent stop-flow audit")
     result["history_vs_arrest_max_pa"] = max(abs(x-y) for x,y in zip(history,values(arrested,"root_mid_p")))
     result["arrest_end_pa"] = float(arrested[-1]["root_mid_p"])
     check(1500<result["arrest_end_pa"]<2000 and result["history_vs_arrest_max_pa"]<150,

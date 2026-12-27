@@ -2,19 +2,41 @@ name: PWDB reference
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/pwdb.yml', 'tests/pwdb_reference.py', 'tools/pwdb.py', 'tools/pwdb_cohort.py', 'src/batch.cpp', 'src/pulse.cpp']
+    paths:
+      - '.github/workflows/pwdb.yml'
+      - 'tests/pwdb*.py'
+      - 'examples/pwdb/**'
+      - 'tools/pwdb*.py'
+      - 'tools/audit_pwdb.py'
+      - 'tools/validate_pwdb*.py'
+      - 'validation/pwdb-*'
+      - 'include/eonwave/pulse.hpp'
+      - 'include/eonwave/pwdb.hpp'
+      - 'src/batch.cpp'
+      - 'src/pulse.cpp'
+      - 'src/fiducials.cpp'
+      - 'src/pwdb.cpp'
+      - 'src/fft.hpp'
 permissions:
   contents: read
 jobs:
   reference:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install "numpy>=1.26,<3" "scipy>=1.11,<2"
       - name: Build eon-wave
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build --parallel 2
+          cmake --build build --parallel 2 --target eon-wave eon-pwdb
+      - name: Cross-check 90 offline pressure records with SciPy
+        run: python3 tests/pwdb_landmarks.py build/eon-pwdb --scipy
+      - name: Cross-check 88 pressure pairs with repeated beats and shifted baselines
+        run: python3 tests/pwdb_transit.py --scipy
       - uses: actions/cache/restore@v4
         id: inputs
         with:
@@ -49,6 +71,11 @@ jobs:
         run: python3 tests/pwdb_reference.py build/eon-wave build
       - name: Audit every subject at all 13 pressure sites
         run: python3 tools/pwdb_cohort.py build/eon-pwdb build build/cohort
+      - name: Compare fiducials on common records
+        run: python3 tools/validate_pwdb_landmarks.py build/eon-pwdb build build/cohort/landmarks --check
+      - name: Rotate three cuts per waveform for all four P1 rules
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 tools/audit_pwdb.py build/eon-pwdb build build/cohort/origin --check
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('build/cohort/*') != ''
         with:

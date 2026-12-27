@@ -1,0 +1,5 @@
+id,from,to,length_m,area_in_m2,c_in_m_s,area_out_m2,c_out_m_s,slices,wall_time_s,geometry
+t_up,t0,t1,0.05,0.0001,6,0.00009,6.2,32,0.002,linear_radius
+t_down,t1,t2,0.05,0.00009,6.2,0.00008,6.4,32,0.002,linear_radius
+f_up,f0,f1,0.05,0.00006,4,0.000064,4,32,0.002,linear_radius
+f_down,f1,f2,0.05,0.000064,4,0.00007,4,32,0.002,linear_radius

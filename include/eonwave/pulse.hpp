@@ -10,6 +10,31 @@ struct Augmentation {
     std::size_t window_samples{};
 };
 
+// PWDB-style landmarks on one half-open, 500 Hz pressure beat.
+// Times in seconds relative to the original first sample. The optional
+// AP is raw P(p2pk)-P(p1in), not the difference between two peak heights.
+enum class PwdbFilter { raw, kaiser, butterworth };
+// The last two variants compare one-based sample numbers with the
+// 100/180 ms limits. Archive also retains d4 for the final fallback.
+// All returned times remain zero-based.
+enum class PwdbP1 { table, fourth, fourth_indexed, archive };
+struct PwdbOptions {
+    PwdbFilter filter=PwdbFilter::raw;
+    double butterworth_hz=16.75;
+    PwdbP1 p1_rule=PwdbP1::table;
+};
+struct PwdbLandmarks {
+    std::string status,filter,p1_fallback,p1_method;
+    Scalar cutoff_hz; // half-power frequency of the composite response, absent for raw
+    Scalar origin_s,peak_s,ms_s,a_s,b_s,c_s,d_s,e_s;
+    Scalar p1in_s,p1pk_s,p2in_s,p2pk_s,ap_pa,aix;
+};
+
+// Independent implementation of the rules in Charlton et al. (2019),
+// Table A3. Derivatives use the measured pressure by default. The two
+// optional low-pass paths are for sensitivity tests, see docs/pwdb-landmarks.md.
+PwdbLandmarks pwdb_landmarks(std::span<const double> pressure_pa,PwdbOptions options={});
+
 struct Pulse {
     double period_s{}, sbp{}, dbp{}, map{}, pp{}, max_dp_dt{};
     Scalar foot_s, peak_s, notch_s, p1_s, p2_s, p1, p2, augmentation_pa, aix;
@@ -85,4 +110,25 @@ struct Transit {
 // Signed circular delays in [-period/2,period/2]. Only resolvable positive
 // delays produce a speed. The distance is along the measured path.
 Transit transit(const Beat& up, const Beat& down, double distance_m, Scalar timing_bound_s={});
+
+// One locally cropped cycle. onset_s is its signed starting time relative
+// to the common origin (within one local cycle). foot_s is measured from
+// that start in [0,period_s). An absent foot is a valid missing observation.
+struct FootClock {
+    double onset_s{}, period_s{}, sample_s{};
+    Scalar foot_s;
+};
+
+struct FootTransit {
+    Scalar delay_s, speed_m_s, min_speed_m_s, max_speed_m_s;
+    std::string status, range_status;
+};
+
+// The foot must be close to the crop origin. Unwrap each local offset
+// first, then reduce the arrival difference on the common reference clock.
+// timing_bound_s bounds the *relative* delay after these choices, in seconds.
+// Only report a range when the entire interval resolves positive speeds.
+FootTransit foot_transit(const FootClock& up, const FootClock& down,
+                         double distance_m, double reference_period_s,
+                         Scalar timing_bound_s={});
 } // namespace eon::wave

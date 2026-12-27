@@ -1,5 +1,7 @@
 # 局部波速和早期反射
 
+提供同步压力与面积时也可用 [`--wall-fit`](wall-fit.md) 估计频带内的弹性和速率系数。[PWDB 全库比较](pwdb-speed.md)列出本页各方法的误差、样本覆盖和时差敏感性。
+
 [Alastruey 研究组论文目录](http://haemod.uk/publications)中的 [2011 年局部波速研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC3111821/)比较了五种时域估计。这里按式 4–9 实现估计量，用项目已有的 55 段线性树复算，并回放一次原生非线性分叉。原文用了 304 个测点、非线性 1D 方程和另外一套材料与几何参数。这里没有复现原文表 1 的数值。
 
 ![局部波速与反射](../validation/speed.svg)

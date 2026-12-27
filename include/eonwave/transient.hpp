@@ -3,8 +3,8 @@
 #include <eonwave/stenosis.hpp>
 
 namespace eon::wave {
-// Inviscid uniform tubes, single flow-controlled inlet, matched proximal
-// resistors. Pressure is stored relative to the common terminal outflow.
+// Inviscid uniform tubes, single flow-controlled inlet, RCR loads (Rp >= 0).
+// Pressure is stored relative to the common terminal outflow.
 struct TransientSample {
     Series pressure, flow, terminal_flow; // root and midpoints, by station
 };
@@ -35,7 +35,7 @@ private:
     struct Tube {
         std::size_t parent{},cursor{};
         double z{},delay{},b{},a{},ratio{},pc{},last_incident{};
-        double compliance{},distal{},weight{},slope{};
+        double compliance{},distal{},weight{},slope{},half_sum{},incident_gain{};
         Series forward,backward;
         std::vector<std::size_t> children;
         std::optional<std::size_t> lesion;

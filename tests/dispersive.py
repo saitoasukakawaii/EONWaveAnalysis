@@ -78,6 +78,25 @@ with tempfile.TemporaryDirectory() as folder:
         assert max(map(abs,values(parts,"conduit_pb_pa")))<1e-9
     assert errors[1]<.007 and errors[1]<.35*errors[0],errors
 
+    # Integer flight times propagate even a one-sample spike without
+    # dispersion, including the return and its absolute reflection gain.
+    spike = [0.,1.,-.25]+[0.]*118
+    exact = run("flight",tube,pure,spike,"--shifted-cq",dt=.002)
+    rsp = rows(exact/"response.csv")
+    assert "Shifted BDF2" in (exact/"report.md").read_text()
+    for field,delay,gain in [("pf_pa",20,1),("pb_pa",60,1/3)]:
+        target = [0.]*delay+[gain*y for y in spike[:-delay]]
+        assert err(values(rsp,field),target)<1e-11
+    # The full vessel exceeds the observation window. The probe is inside.
+    early = run("early",tube,pure,spike[:30],"--shifted-cq",dt=.002)
+    for field in ("pf_pa","pb_pa"):
+        assert max(abs(x-y) for x,y in zip(values(rows(early/"response.csv"),field),
+                                            values(rsp,field)[:30]))<1e-11
+    # A Voigt wall has zero delay even for a long vessel.
+    alternate = run("voigt",tube,pure,x,"--wall-time",str(tau),"--beats","4",
+                    "--shifted-cq",dt=.25/n)
+    assert (alternate/"response.csv").read_bytes()==(out/"response.csv").read_bytes()
+
     # Two different RCRs and three different wall constants. Verify the
     # backward transfer weights at a non-root probe in a side branch.
     walls = tmp/"wall.csv"
@@ -116,6 +135,24 @@ with tempfile.TemporaryDirectory() as folder:
     late = run("late",tube,pure,[0.]*600+pulse,"--wall-time",".002",flow=True)
     output = values(rows(late/"response.csv"),"p_pa")
     assert max(map(abs,output[:600])) < 1e-9*max(map(abs,output))
+
+    # Port continuity and last-outlet accounting in a mixed wall tree.
+    walls.write_text("id,wall_time_s\n3,.002\n")
+    mixed = {}
+    for branch,position in (("1","1"),("2","0"),("3","0")):
+        site = run("mixed"+branch,fork,rcr,pulse,"--mu",".004","--profile","womersley",
+                   "--walls",walls,"--shifted-cq","--reflections","--substeps","3",
+                   dt=.00071,flow=True,mode="explicit",probe=branch,fraction=position)
+        mixed[branch] = rows(site/"response.csv")
+        last = rows(site/"components.csv")
+        for field in ("pf_pa","pb_pa","q_m3_s"):
+            pieces = [values([r for r in last if r["id"]==i],field) for i in ("2","3")]
+            peripheral = values(rows(site/"peripheral.csv"),"peripheral_"+field)
+            assert err([a+b for a,b in zip(*pieces)],peripheral)<1e-8
+    for branch in ("2","3"):
+        assert err(values(mixed[branch],"p_pa"),values(mixed["1"],"p_pa"))<1e-10
+    parent,left,right = (values(mixed[i],"q_m3_s") for i in ("1","2","3"))
+    assert err([a+b for a,b in zip(left,right)],parent)<1e-10
 
     # Independent elastic time-domain solver, including last-outlet replay.
     common = [exe,example/"arteries.csv","1","27",".5",".5"]

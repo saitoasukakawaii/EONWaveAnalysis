@@ -13,6 +13,7 @@ struct DispersiveSettings {
     double inlet_reflection=0; // pressure drive only, Pf = drive + r Pb
     std::size_t substeps=1;
     bool reflections=false; // separate the last peripheral return by outlet
+    bool shifted_cq=false; // extract whole travel steps on elastic segments
 };
 struct DispersiveOutlet {
     std::size_t station;

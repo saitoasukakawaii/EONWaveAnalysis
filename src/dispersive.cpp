@@ -1,15 +1,17 @@
 #include <eonwave/dispersive.hpp>
+#include "axial_drag.hpp"
+#include "fft.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <numbers>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 
 namespace eon::wave {
 namespace {
 using Spectrum=std::vector<Complex>;
-constexpr double pi=std::numbers::pi;
 void require(bool valid,const char* message) {
     if (!valid) throw std::invalid_argument(message);
 }
@@ -21,44 +23,24 @@ void check(double x) {
 // the unit circle to suppress wrap-around. Store just the real FFT half.
 struct Contour {
     std::size_t size, stride;
-    Spectrum roots,work;
+    detail::Radix2 fft;
+    Spectrum work;
     double log_radius;
     Contour(std::size_t steps,std::size_t substeps)
-        :size(std::bit_ceil(4*steps)),stride(substeps),roots(size/2+1),work(size),
-         log_radius(-30./size) {
-        for (std::size_t i=0;i<roots.size();++i) roots[i]=std::polar(1.,-2*pi*i/size);
-        roots.back()=-1.;
-    }
-    void transform(bool inverse) {
-        for (std::size_t i=1,j=0;i<size;++i) {
-            auto bit=size/2;
-            for (;j&bit;bit>>=1) j^=bit;
-            j^=bit;
-            if (i<j) std::swap(work[i],work[j]);
-        }
-        for (std::size_t half=1;half<size;half*=2) {
-            const auto jump=size/(2*half);
-            for (std::size_t start=0;start<size;start+=2*half)
-                for (std::size_t i=0;i<half;++i) {
-                    const auto w=roots[i*jump];
-                    const auto a=work[start+i],b=work[start+i+half]*(inverse?std::conj(w):w);
-                    work[start+i]=a+b;
-                    work[start+i+half]=a-b;
-                }
-        }
-    }
+        :size(std::bit_ceil(4*steps)),stride(substeps),fft(size),work(size),
+         log_radius(-30./size) {}
     Spectrum forward(std::span<const double> x) {
         for (std::size_t k=0;k<=(x.size()-1)*stride;++k) {
             const auto j=k/stride;
             work[k]=std::exp(log_radius*k)*std::lerp(x[j],x[std::min(j+1,x.size()-1)],double(k%stride)/stride);
         }
-        transform(false);
-        return {work.begin(),work.begin()+roots.size()};
+        fft.transform(work,false);
+        return {work.begin(),work.begin()+fft.roots.size()};
     }
     Series inverse(const Spectrum& values,std::size_t count) {
         std::copy(values.begin(),values.end(),work.begin());
         for (std::size_t j=1;j<size/2;++j) work[size-j]=std::conj(values[j]);
-        transform(true);
+        fft.transform(work,true);
         Series out(count);
         for (std::size_t j=0;j<count;++j) {
             out[j]=work[j*stride].real()*std::exp(-log_radius*(j*stride))/size;
@@ -78,9 +60,25 @@ struct Channels {
         return {grid.inverse(f,n),grid.inverse(b,n),grid.inverse(q,n),{}};
     }
 };
+// Modified CQ, Aldahham & Banjai (3.4). A Voigt wall has no positive
+// wavefront delay. For an elastic wall remove m whole steps from L/c
+// and propagate the remaining factor on the usual BDF2 contour.
+struct Travel {
+    double length{},remainder{},damping{1.};
+    std::size_t shift{};
+
+    Complex factor(const Contour& grid,std::size_t k,Complex s,Complex gamma,Complex excess) const {
+        if (!damping) return {};
+        if (!shift) return std::exp(-gamma*length);
+        const auto j=static_cast<std::size_t>((std::uint64_t{k}*shift)%grid.size);
+        const auto root=j<=grid.size/2?grid.fft.roots[j]:std::conj(grid.fft.roots[grid.size-j]);
+        return damping*root*std::exp(-excess*length-s*remainder);
+    }
+};
 struct Segment {
     std::size_t parent{};
-    double length{},inertance{},compliance{},friction{},tau{};
+    double area{},compliance{},tau{};
+    Travel full;
     bool leaf=true;
     const RCR* rcr=nullptr;
     double resistance{};
@@ -118,11 +116,9 @@ DispersiveTrace track_dispersive(std::span<const Station> tree,std::span<const R
         t.parent=*e.parent;
         require(t.parent || i==1,"expected one inlet edge");
         tubes[t.parent].leaf=false;
-        t.length=e.length_m;
         const auto a=e.vessel.area_m2,c=e.vessel.speed_m_s;
-        t.inertance=model.rho/a;
-        t.compliance=1/(t.inertance*c*c);
-        t.friction=2*pi*(model.profile+2)*model.viscosity/(a*a);
+        t.area=a;
+        t.compliance=1/((model.rho/a)*c*c);
         t.tau=model.wall_time_s;
         t.resistance=e.load.value_or(0);
     }
@@ -145,8 +141,30 @@ DispersiveTrace track_dispersive(std::span<const Station> tree,std::span<const R
     }
 
     const auto step=dt/opt.substeps;
-    Contour grid((count-1)*opt.substeps+1,opt.substeps);
-    const auto bins=grid.roots.size();
+    require(step>0,"dispersive step underflow");
+    const auto steps=(count-1)*opt.substeps+1;
+    Contour grid(steps,opt.substeps);
+    auto travel=[&](std::size_t i,double fraction) {
+        Travel path{tree[i].length_m*fraction};
+        if (!opt.shifted_cq || tubes[i].tau>0) return path;
+        const double delay=path.length/tree[i].vessel.speed_m_s;
+        double samples=delay/step;
+        // Treat integral travel times as such even after SI conversion.
+        if (std::abs(samples-std::round(samples))<=8*std::numeric_limits<double>::epsilon()*samples)
+            samples=std::round(samples);
+        if (samples>=steps) {
+            path.damping=0.; // no arrival inside this finite record
+        } else {
+            path.shift=static_cast<std::size_t>(samples);
+            path.remainder=(samples-path.shift)*step;
+            path.damping=std::exp(grid.log_radius*path.shift);
+        }
+        return path;
+    };
+    for (std::size_t i=1;i<n;++i) tubes[i].full=travel(i,1.);
+    // Probe placement must never change the end-to-end network solve.
+    const auto upstream=travel(probe,opt.fraction),downstream=travel(probe,1-opt.fraction);
+    const auto bins=grid.fft.roots.size();
     auto source=grid.forward(drive);
     Channels total(bins),conduit(bins),single(bins);
     std::vector<Channels> last;
@@ -156,19 +174,24 @@ DispersiveTrace track_dispersive(std::span<const Station> tree,std::span<const R
     const double inlet=opt.prescribed_flow?1:opt.inlet_reflection;
     const double radius=std::exp(grid.log_radius);
     for (std::size_t k=0;k<bins;++k) {
-        const auto u=1.-radius*grid.roots[k];
+        const auto u=1.-radius*grid.fft.roots[k];
         const auto s=u*(1.+.5*u)/step;
         Complex prefix,suffix;
         for (std::size_t i=1;i<n;++i) {
             auto& t=tubes[i];
             const auto shunt=s*t.compliance/(1.+s*t.tau);
-            const auto gamma=std::sqrt((t.friction+s*t.inertance)*shunt);
+            const auto drag=detail::axial_drag(s,t.area,model.rho,model.viscosity,
+                                               model.friction,model.profile);
+            const auto series=s*(model.rho/t.area)+drag;
+            const auto gamma=std::sqrt(series*shunt);
             t.y=shunt/gamma;
-            t.h=std::exp(-gamma*t.length);
+            const auto excess=opt.shifted_cq && !t.tau?
+                drag*shunt/(gamma+s/tree[i].vessel.speed_m_s):Complex{};
+            t.h=t.full.factor(grid,k,s,gamma,excess);
             check(std::abs(t.y)+std::abs(t.h));
             if (i==probe) {
-                prefix=std::exp(-gamma*(t.length*opt.fraction));
-                suffix=std::exp(-gamma*(t.length*(1-opt.fraction)));
+                prefix=upstream.factor(grid,k,s,gamma,excess);
+                suffix=downstream.factor(grid,k,s,gamma,excess);
             }
             if (t.leaf) {
                 const auto* r=t.rcr;

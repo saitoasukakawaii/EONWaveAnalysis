@@ -1,5 +1,10 @@
 #include "csv.hpp"
 #include "signal.hpp"
+#include "pressure_pair_csv.hpp"
+#include "opening_csv.hpp"
+#include "separation_csv.hpp"
+#include "wall_csv.hpp"
+#include "local_csv.hpp"
 #include "history_check.hpp"
 #include "source_tables.hpp"
 #include <eonwave/nonlinear.hpp>
@@ -7,6 +12,7 @@
 #include <eonwave/alastruey.hpp>
 #include <eonwave/impedance.hpp>
 #include <eonwave/pulse.hpp>
+#include <eonwave/shear.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -15,6 +21,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -29,7 +36,15 @@ constexpr auto usage =
     "  [--history TAU_S POUT_PA] [--matched FILE REFERENCE_PA] [--w3] [--arrival ID SECONDS] ...\n"
     "  [--network] [--rcr LEAF RP RD C] ...\n"
     "  [--beat [--shoulder-ms WINDOW] [--events FRACTION] [--pair UP DOWN EFFECTIVE_DISTANCE_M]]\n"
-    "  [--nonlinear]  square-root elastic wall, requires P,Q,A at every measured site\n";
+    "  [--wss MU_PA_S]  single-cycle Womersley and Poiseuille wall shear, uses --bins\n"
+    "  [--wall-fit]  periodic pressure-area fit, needs P,Q,A at each measured site\n"
+    "  [--separate-ac MU_PA_S [--profile M|womersley] [--wall-time S] [--site-walls FILE]\n"
+    "    [--ac-load ID DISTANCE_M] ...]\n"
+    "  [--nonlinear]  square-root elastic wall, requires P,Q,A at every measured site\n"
+    "eon-wave --pressure-pairs FILE NEW_OUTPUT_DIR --period SECONDS\n"
+    "  [--timing-bound SECONDS] [--offset-bound PA]  columns pair,t,p_a_pa,p_b_pa\n"
+    "eon-wave --opening-ledger STEPS.csv NEW_OUTPUT_DIR --period SECONDS\n"
+    "  [--net-atol M3] [--net-rtol FRACTION] [--cuts PRESSURES.csv [--fit-law]] [--compare-families]\n";
 using namespace eon::wave::csv;
 using Indices = std::map<std::string,std::size_t>;
 using Results = std::vector<std::optional<Analysis>>;
@@ -40,13 +55,17 @@ struct Pair {
 struct BeatData {
     std::optional<Beat> beat;
     std::optional<ElasticBeat> elastic;
+    std::optional<ShearBeat> shear;
+    std::optional<WallFit> wall;
+    std::optional<DispersiveWaves> separation;
+    std::vector<LoadEstimate> ac_loads;
     std::string velocity_source;
     Series inflow;
     std::optional<unsigned> cycle;
 };
 using Beats = std::vector<BeatData>;
 struct Options {
-    bool beat=false, w3=false, nonlinear=false;
+    bool beat=false, w3=false, nonlinear=false, wall_fit=false;
     std::optional<History> history;
     struct TerminalFile { std::string path; double ct,pout; };
     std::optional<TerminalFile> distributed;
@@ -61,7 +80,9 @@ struct Options {
     bool network=false;
     std::vector<RCR> loads;
     double shoulder_window_s=0;
-    Scalar valve_reference, event_fraction;
+    Scalar valve_reference, event_fraction, shear_viscosity;
+    std::optional<LinearModel> separation;
+    std::map<std::string,double> load_distances;
     std::vector<Pair> pairs;
     Settings cfg;
     std::optional<Reservoir> rc;
@@ -70,6 +91,8 @@ struct Options {
 
 Options parse(int argc, char** argv) {
     Options o;
+    LinearModel local;
+    std::set<std::string> wave_keys;
     for (int i=4; i<argc; ++i) {
         std::string key=argv[i];
         auto next=[&]() -> std::string {
@@ -86,7 +109,29 @@ Options parse(int argc, char** argv) {
         else if (key=="--events") o.event_fraction=number(next());
         else if (key=="--shoulder-ms") o.shoulder_window_s=.001*number(next());
         else if (key=="--beat") o.beat=true;
+        else if (key=="--ac-load") {
+            const auto id=next();
+            const auto length=number(next());
+            if (length<0 || !o.load_distances.emplace(id,length).second)
+                throw std::invalid_argument("negative or duplicate load distance for "+id);
+        }
+        else if (key=="--separate-ac" || key=="--profile" || key=="--wall-time" || key=="--site-walls") {
+            if (!wave_keys.emplace(key).second) throw std::invalid_argument("duplicate "+key);
+            if (key=="--separate-ac") local.viscosity=number(next());
+            else if (key=="--profile") set_profile(local,next());
+            else if (key=="--wall-time") local.wall_time_s=number(next());
+            else walls(next().c_str(),local);
+        }
+        else if (key=="--wss") {
+            o.shear_viscosity=number(next());
+            if (*o.shear_viscosity<=0) throw std::invalid_argument("--wss requires positive viscosity in Pa s");
+            o.beat=true;
+        }
         else if (key=="--nonlinear") o.nonlinear=o.beat=true;
+        else if (key=="--wall-fit") {
+            if (o.wall_fit) throw std::invalid_argument("duplicate --wall-fit");
+            o.wall_fit=o.beat=true;
+        }
         else if (key=="--pair") o.pairs.push_back({next(),next(),number(next())});
         else if (key=="--distributed" || key=="--elastic-reservoir") {
             if (o.distributed) throw std::invalid_argument("choose one reservoir compliance model");
@@ -115,6 +160,15 @@ Options parse(int argc, char** argv) {
         else if (key=="--rc")
             o.rc=Reservoir{number(next()),number(next()),number(next()),number(next())};
         else throw std::invalid_argument("unknown argument "+key);
+    }
+    if (o.wall_fit && !o.cfg.harmonics) throw std::invalid_argument("--wall-fit needs positive --bins");
+    if (!wave_keys.empty() || !o.load_distances.empty()) {
+        if (!wave_keys.contains("--separate-ac"))
+            throw std::invalid_argument("local wall, profile and load options require --separate-ac");
+        if (!o.cfg.harmonics || local.viscosity<0 || local.profile<0 || local.wall_time_s<0)
+            throw std::invalid_argument("expected positive band and nonnegative fluid and wall parameters");
+        local.rho=o.cfg.rho;
+        o.separation=std::move(local);
     }
     if (o.arrest && !o.distributed) throw std::invalid_argument("--arrest needs --distributed or --elastic-reservoir");
     if (o.distributed && (o.history || o.cfg.smooth))
@@ -152,6 +206,12 @@ std::vector<Station> topology(const char* path) {
 }
 
 Results calculate(const char* path, const std::vector<Station>& tree, const Options& o, Series& time, Beats& beats) {
+    if (o.separation) {
+        std::set<std::string> ids;
+        for (const auto& s:tree) ids.insert(s.id);
+        for (const auto& [id,t]:o.separation->wall_overrides_s)
+            if (t<0 || !ids.contains(id)) throw std::invalid_argument("invalid site wall "+id);
+    }
     Csv file(path);
     Indices cols;
     for (std::size_t i=0; i<file.header.size(); ++i) cols.emplace(file.header[i],i);
@@ -173,16 +233,22 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
             if (o.beat && cols.contains(area)) input.area=cols.at(area);
             if (o.nonlinear && !input.area)
                 throw std::invalid_argument("--nonlinear needs "+area);
+            if (o.wall_fit && !input.area)
+                throw std::invalid_argument("--wall-fit needs "+area);
             inputs.push_back(input);
         }
     }
+    for (const auto& [id,length]:o.load_distances)
+        if (std::none_of(inputs.begin(),inputs.end(),[&](const Input& in){return tree[in.index].id==id;}))
+            throw std::invalid_argument("unknown or unmeasured load station "+id);
     Row row;
     std::optional<unsigned> selected;
     while (file.read(row)) {
-        if (o.beat && !o.cycle && cols.contains("cycle")) {
+        if ((o.beat || o.separation) && !o.cycle && cols.contains("cycle")) {
             unsigned cycle=number<unsigned>(row[cols.at("cycle")]);
             if (selected && cycle!=*selected)
-                throw std::invalid_argument("--beat needs one cycle, use --cycle");
+                throw std::invalid_argument(o.beat?"--beat needs one cycle, use --cycle":
+                                                   "--separate-ac needs one cycle, use --cycle");
             selected=cycle;
         }
         if (o.cycle && number<unsigned>(row[cols.at("cycle")])!=*o.cycle) continue;
@@ -201,6 +267,14 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
     for (auto& in: inputs) {
         results[in.index]=analyze(time,in.pressure,in.flow,tree[in.index].vessel,o.cfg,
                                   in.index ? std::nullopt : o.rc);
+        if (o.separation) {
+            auto& site=tree[in.index];
+            auto& entry=beats[in.index];
+            entry.separation=separate_dispersive(*results[in.index],site,*o.separation,o.cfg.relative_floor);
+            if (auto d=o.load_distances.find(site.id);d!=o.load_distances.end())
+                for (const auto& mode:entry.separation->modes)
+                    entry.ac_loads.push_back(estimate_load(mode,d->second,results[in.index]->z));
+        }
         if (o.beat) {
             auto& entry=beats[in.index];
             if (!in.index && o.matched) {
@@ -212,16 +286,26 @@ Results calculate(const char* path, const std::vector<Station>& tree, const Opti
             if (in.area) {
                 entry.beat=analyze_flow_beat(in.pressure,in.flow,in.areas,dt,
                                              o.cfg.rho,c,o.cfg.smooth,o.shoulder_window_s);
-                if (o.nonlinear) {
-                    if (o.cfg.smooth) in.areas=detail::prepare(in.areas,true);
+                if ((o.nonlinear || o.shear_viscosity || o.wall_fit) && o.cfg.smooth)
+                    in.areas=detail::prepare(in.areas,true);
+                if (o.wall_fit)
+                    entry.wall=fit_wall(entry.beat->pressure,in.areas,dt,tree[in.index].vessel.area_m2,
+                                        o.cfg.rho,o.cfg.harmonics,o.cfg.timing_bound_s);
+                if (o.nonlinear)
                     entry.elastic=separate_elastic(*entry.beat,in.areas,tree[in.index].vessel,o.cfg.rho);
-                }
             } else {
                 Series velocity;
                 velocity.reserve(in.flow.size());
                 for (double q:in.flow) velocity.push_back(q/tree[in.index].vessel.area_m2);
                 entry.beat=analyze_beat(in.pressure,velocity,dt,
                                         o.cfg.rho,c,o.cfg.smooth,o.shoulder_window_s);
+            }
+            if (o.shear_viscosity) {
+                Series velocity;
+                velocity.reserve(entry.beat->waves.size());
+                for (const auto& w:entry.beat->waves) velocity.push_back(w.u);
+                entry.shear=wall_shear(velocity,dt,tree[in.index].vessel.area_m2,o.cfg.rho,
+                                       *o.shear_viscosity,o.cfg.harmonics,in.areas);
             }
         }
     }
@@ -501,9 +585,7 @@ void pulse_plot(const fs::path& dir, const std::vector<Station>& tree, const Bea
 void local_speeds(const fs::path& dir, const std::vector<Station>& tree,
                   const Beats& data, std::ofstream& report) {
     auto table=output(dir/"local_speed.csv");
-    table<<"id,velocity_source,c_declared_m_s,c_sos_m_s,early_start_s,early_points,"
-           "c_pu_m_s,pu_r2,c_lndu_m_s,lndu_r2,c_qa_m_s,qa_r2,c_pu_lndu_mean_m_s,"
-           "late_start_s,late_points,c_d2p_m_s,d2p_r2,c_d2p_cycle_m_s,d2p_cycle_r2,early_wi_ratio\n";
+    table<<"id,velocity_source,c_declared_m_s"<<local_columns<<'\n';
     report<<"\n### Local wave speed (m/s)\n\n"
              "Alastruey (2011), [Eqs. 4–9](https://doi.org/10.1016/j.jbiomech.2010.12.002). "
              "PU, lnDU and QA share the 10–50% rising pressure window. "
@@ -520,13 +602,9 @@ void local_speeds(const fs::path& dir, const std::vector<Station>& tree,
         const auto& r=b.pulse;
         const auto c=tree[i].vessel.speed_m_s;
         const auto a=b.area_loops.value_or(AreaLoops{});
-        table<<tree[i].id<<','<<data[i].velocity_source<<','<<c<<','<<r.c_sos<<',';
-        if (r.pu_points) table<<r.pu_start*b.dt;
-        table<<','<<r.pu_points<<','<<r.c_pu<<','<<r.pu_r2<<','<<a.ln_du.speed_m_s<<','
-             <<a.ln_du.r2<<','<<a.qa.speed_m_s<<','<<a.qa.r2<<','<<a.mean_pu_ln_du<<',';
-        if (a.late_points) table<<a.late_start*b.dt;
-        table<<','<<a.late_points<<','<<a.d2p.speed_m_s<<','<<a.d2p.r2<<','
-             <<a.d2p_cycle.speed_m_s<<','<<a.d2p_cycle.r2<<','<<r.early_wi_ratio<<'\n';
+        table<<tree[i].id<<','<<data[i].velocity_source<<','<<c;
+        write_local_fields(table,b);
+        table<<'\n';
         report<<"| "<<tree[i].id<<" | "<<c<<" | "<<r.c_pu<<" | "<<r.c_sos<<" | "
               <<a.ln_du.speed_m_s<<" | "<<a.qa.speed_m_s<<" | "<<a.mean_pu_ln_du
               <<" | "<<a.d2p.speed_m_s<<" | "<<a.d2p_cycle.speed_m_s<<" | "<<r.early_wi_ratio<<" |\n";
@@ -581,6 +659,67 @@ void elastic_tables(const fs::path& dir, const std::vector<Station>& tree,
     summary.close();
 }
 
+void shear_tables(const fs::path& dir,const std::vector<Station>& tree,const Beats& data,
+                  double mu,std::ostream& report) {
+    auto table=output(dir/"shear.csv"),sites=output(dir/"shear_sites.csv");
+    table<<"id,phase_s,radius_m,u_band_m_s,womersley_pa,poiseuille_pa\n";
+    sites<<"id,velocity_source,reference_area_m2,mu_pa_s,harmonics,u_relative_l2_error,"
+           "mean_pa,tawss_pa,min_pa,max_pa,osi,poiseuille_mean_pa,poiseuille_tawss_pa,"
+           "poiseuille_min_pa,poiseuille_max_pa,poiseuille_osi\n";
+    report<<"\n## Axial wall shear\n\n"
+          <<"Fluid on wall, positive downstream. Newtonian viscosity "<<mu<<" Pa s. "
+            "Womersley and quasi-steady Poiseuille estimates use the same velocity band "
+            "(DC and "<<data.front().shear->harmonics<<" positive harmonics). "
+            "The reference radius sets diffusion time. Instantaneous area, when supplied, "
+            "sets velocity and the radius for the wall gradient. "
+            "Local fully developed circular flow cannot resolve secondary or circumferential flow. "
+            "See shear.csv and shear_sites.csv. OSI is blank at zero TAWSS.\n\n"
+            "| Site | Womersley TAWSS (Pa) | OSI | Poiseuille TAWSS (Pa) | OSI |\n"
+            "|---|---:|---:|---:|---:|\n";
+    for (std::size_t i=0;i<data.size();++i) if (data[i].shear) {
+        const auto& a=*data[i].shear;
+        const auto& id=tree[i].id;
+        for (std::size_t j=0;j<a.velocity.size();++j)
+            table<<id<<','<<j*data[i].beat->dt<<','<<a.radius_m[j]<<','<<a.velocity[j]
+                 <<','<<a.womersley_pa[j]<<','<<a.poiseuille_pa[j]<<'\n';
+        sites<<id<<','<<data[i].velocity_source<<','<<tree[i].vessel.area_m2<<','<<mu<<','
+             <<a.harmonics<<','<<a.velocity_relative_l2_error;
+        for (const auto* s:{&a.womersley,&a.poiseuille})
+            sites<<','<<s->mean_pa<<','<<s->tawss_pa<<','<<s->min_pa<<','<<s->max_pa<<','<<s->osi;
+        sites<<'\n';
+        report<<"| "<<id<<" | "<<a.womersley.tawss_pa<<" | "<<a.womersley.osi
+              <<" | "<<a.poiseuille.tawss_pa<<" | "<<a.poiseuille.osi<<" |\n";
+    }
+    table.close();
+    sites.close();
+}
+
+void wall_table(const fs::path& dir,const std::vector<Station>& tree,const Beats& data,
+                std::ostream& report) {
+    auto file=output(dir/"wall_fit.csv");
+    file<<"id,c_declared_m_s"<<wall_columns<<'\n';
+    report<<"\n## Pressure-area wall fit\n\n"
+            "Periodic square-root wall law, free pressure offset and signed loss. "
+            "The wave decomposition retains the declared speed and wall time. "
+            "See wall_fit.csv for the band-limited loop integral and optional outer "
+            "bounds under relative pressure-area timing uncertainty. "
+            "A negative loss can indicate mistiming or model mismatch. A reference area "
+            "above or below the measured range requires extrapolation.\n\n"
+            "| Site | Status | Reference area vs range | Reference pressure (Pa) | Speed (m/s) | "
+            "Wall time (s) | Relative RMS residual | Loss under timing bound |\n"
+            "|---|---|---|---:|---:|---:|---:|---|\n";
+    for (std::size_t i=0;i<data.size();++i) if (data[i].wall) {
+        const auto& w=*data[i].wall;
+        file<<tree[i].id<<','<<tree[i].vessel.speed_m_s;
+        write_wall_fields(file,w);
+        file<<'\n';
+        report<<"| `"<<tree[i].id<<"` | "<<w.status<<" | "<<w.reference_position<<" | "
+              <<w.pressure_at_reference_pa<<" | "<<w.speed_m_s<<" | "<<w.wall_time_s<<" | "
+              <<w.relative_residual<<" | "<<w.loss_under_timing<<" |\n";
+    }
+    file.close();
+}
+
 void beat_tables(const fs::path& dir, const Options& o, const std::vector<Station>& tree,
                  const Beats& data, std::ofstream& report) {
     pulse_plot(dir,tree,data);
@@ -626,6 +765,8 @@ void beat_tables(const fs::path& dir, const Options& o, const std::vector<Statio
     }
     local_speeds(dir,tree,data,report);
     if (o.nonlinear) elastic_tables(dir,tree,data,report);
+    if (o.shear_viscosity) shear_tables(dir,tree,data,*o.shear_viscosity,report);
+    if (o.wall_fit) wall_table(dir,tree,data,report);
     auto event_table=[&](bool nonlinear) {
         const char* filename=nonlinear?"nonlinear_events.csv":"events.csv";
         auto events=output(dir/filename);
@@ -742,6 +883,8 @@ CombinedData combine(const Options& o,const std::vector<Station>& tree,
         Beats other(tree.size());
         auto paired=o;
         paired.rc.reset();
+        paired.shear_viscosity.reset();
+        paired.wall_fit=false;
         paired.pairs.clear();
         matched=calculate(o.matched->c_str(),tree,paired,t,other);
         if (time!=t || other.front().cycle!=beats.front().cycle)
@@ -883,8 +1026,9 @@ void report(const fs::path& dir, const Options& o, const Series& time,
         if (results[i]) out<<results[i]->reflection_magnitude;
         out<<" |\n";
     }
-    out<<"\n## Assumptions and timing\n\n"
-          "Local linear waves, real constant Zc, fixed reference area, dU = dQ/A, "
+    out<<"\n## Assumptions and timing\n\n";
+    if (o.separation) out<<"The baseline tables and figure use the following conventions. ";
+    out<<"Local linear waves, real constant Zc, fixed reference area, dU = dQ/A, "
           "positive flow downstream. Directional traces are changes from sample zero. "
           "Interval increments and derivative products are recorded at the right endpoint "
           "(first row uses zero). Their interval centers precede the timestamps by "
@@ -954,6 +1098,8 @@ void report(const fs::path& dir, const Options& o, const Series& time,
     if (o.comparison) audit::write(dir,*o.comparison,*o.history,*combined.front(),a.dt,out);
     if (o.storage) tables::storage(dir,*o.storage,a.dt,o.comparison?&o.comparison->pressure:nullptr,out);
     if (o.history && o.matched) tables::sources(dir,tree,results,combined,o.history->outflow_pa,out);
+    if (o.separation) tables::separated(dir,*o.separation,tree,beats,time,out);
+    if (!o.load_distances.empty()) tables::ac_loads(dir,tree,beats,out);
     if (o.beat) beat_tables(dir,o,tree,beats,out);
     out.close();
 }
@@ -963,6 +1109,14 @@ int main(int argc, char** argv) {
     if (argc==2 && std::string_view(argv[1])=="--help") { std::cout<<usage; return 0; }
     if (argc<4) { std::cerr<<usage; return 2; }
     try {
+        if (std::string_view(argv[1])=="--opening-ledger") {
+            opening_ledger(argc,argv);
+            return 0;
+        }
+        if (std::string_view(argv[1])=="--pressure-pairs") {
+            pressure_pairs(argc,argv);
+            return 0;
+        }
         auto opts=parse(argc,argv);
         auto tree=topology(argv[1]);
         auto net=scatter(tree,opts.cfg.rho);
@@ -974,7 +1128,7 @@ int main(int argc, char** argv) {
         if (opts.arrest) {
             Series u;
             for (const auto& w:beats.front().beat->waves) u.push_back(w.u);
-            opts.comparison=audit::read(*opts.arrest,*results.front(),tree.front().vessel,
+            opts.comparison=audit::read(*opts.arrest,*results.front(),tree,
                                        opts.cfg.rho,*opts.history,u);
         }
         std::vector<NetworkBin> bins;

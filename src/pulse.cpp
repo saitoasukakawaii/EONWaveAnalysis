@@ -1,7 +1,9 @@
 #include <eonwave/pulse.hpp>
 #include "signal.hpp"
+#include "fft.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -129,8 +131,67 @@ void landmarks(Pulse& r, const Series& p, std::size_t& slope, double dt) {
     r.morphology="two_peaks";
 }
 
-// Orthogonal projection on {1, j, j² - mean(j²)}. The sign of the
-// quadratic coefficient gives the sign of the fitted second derivative.
+} // namespace
+
+// Project on {1, j, j² - mean(j²)}. Keep direct summation for short
+// stencils, including 32 ms at 500 Hz.
+detail::QuadraticFit detail::periodic_quadratic(std::span<const double> p,double baseline,
+                                              std::size_t h) {
+    const auto n=p.size();
+    if (n==0 || h<2 || h>(n-1)/2) throw std::invalid_argument("invalid quadratic window");
+    QuadraticFit result{Series(n),Series(n)};
+    const auto width=2*h+1;
+    if (h<=32) {
+        const double m2=double(h)*(h+1)/3;
+        double denominator=0;
+        for (std::size_t j=0;j<width;++j) {
+            const double x=double(j)-h;
+            denominator+=std::pow(x*x-m2,2);
+        }
+        for (std::size_t i=0;i<n;++i) {
+            double sum=0,dot=0;
+            for (std::size_t j=0;j<width;++j) {
+                const double y=p[(i+n+j-h)%n]-baseline,x=double(j)-h;
+                sum+=y;
+                dot+=y*(x*x-m2);
+            }
+            result.quadratic[i]=dot/denominator;
+            result.value[i]=sum/width-m2*result.quadratic[i];
+        }
+        return result;
+    }
+
+    // Advancing the center maps j to j-1 for every retained sample.
+    // Rebuild the moments every h shifts to bound drift while keeping
+    // the total work linear, including when h grows with sample rate.
+    const long double half=h,m2=half*(half+1)/3;
+    const long double denominator=width*half*(half+1)*(4*half*(half+1)-3)/45;
+    long double s0=0,s1=0,s2=0;
+    for (std::size_t i=0;i<n;++i) {
+        if (i%h==0) {
+            s0=s1=s2=0;
+            for (std::size_t j=0;j<width;++j) {
+                const long double x=static_cast<long double>(j)-half,y=p[(i+n+j-h)%n]-baseline;
+                s0+=y;
+                s1+=x*y;
+                s2+=x*x*y;
+            }
+        } else {
+            const long double left=p[(i+n-h-1)%n]-baseline,right=p[(i+h)%n]-baseline;
+            s0-=left;
+            s1+=half*left;
+            s2+=s0-2*s1+half*half*(right-left);
+            s1+=half*right-s0;
+            s0+=right;
+        }
+        const auto q=(s2-m2*s0)/denominator;
+        result.quadratic[i]=static_cast<double>(q);
+        result.value[i]=static_cast<double>(s0/width-m2*q);
+    }
+    return result;
+}
+
+namespace {
 void augmentation(Pulse& r, const Series& p, double dt, double window) {
     auto& c=r.candidate;
     const auto n=p.size();
@@ -156,60 +217,76 @@ void augmentation(Pulse& r, const Series& p, double dt, double window) {
         assign(std::lround(*r.p1_s/dt),std::lround(*r.p2_s/dt),"two_peaks");
         return;
     }
-    const double m2=double(h)*(h+1)/3;
-    double denominator=0;
-    for (std::size_t j=0; j<=2*h; ++j) {
-        const double x=double(j)-h;
-        denominator+=std::pow(x*x-m2,2);
-    }
-    Series curvature(n), fit(n);
-    for (std::size_t i=0; i<n; ++i) {
-        double sum=0, dot=0;
-        for (std::size_t j=0; j<=2*h; ++j) {
-            double y=p[(i+n+j-h)%n]-r.dbp;
-            double x=double(j)-h;
-            sum+=y;
-            dot+=y*(x*x-m2);
-        }
-        curvature[i]=dot/denominator;
-        fit[i]=sum/c.window_samples-m2*curvature[i];
-    }
     const double foot=*r.foot_s/dt;
     const auto peak=std::size_t(std::lround(foot+wrap(*r.peak_s-*r.foot_s,r.period_s)/dt));
     auto limit=foot+.35*n;
     if (r.notch_s) limit=std::min(limit,foot+wrap(*r.notch_s-*r.foot_s,r.period_s)/dt-h);
     if (peak>limit) return;
+    const auto [fit,curvature]=detail::periodic_quadratic(p,r.dbp,h);
     auto value=[&](std::size_t i){return fit[i%n];};
     // Resolve a distinct local maximum first. Otherwise allow one pre-peak
     // shoulder only if a flattening is followed by a renewed pressure rise.
-    std::vector<std::size_t> maxima, shoulders;
-    for (auto k=std::size_t(std::ceil(foot+.055*n)); k<limit; ++k) {
-        if (value(k)<.55*r.pp || std::abs(double(k)-peak)<std::max(.04*n,2.*h)) continue;
-        if (value(k)>value(k-1) && value(k)>=value(k+1)) {
-            double dip=value(k);
-            for (auto j=std::min(peak,k); j<=std::max(peak,k); ++j)
-                dip=std::min(dip,value(j));
-            if (value(k)-dip>=.01*r.pp) maxima.push_back(k);
+    std::size_t maxima=0,shoulders=0,other=0,shoulder=0;
+    const auto begin=std::size_t(std::ceil(foot+.055*n));
+    double dip=value(peak),recovery=0;
+    auto consider=[&](std::size_t k) {
+        dip=std::min(dip,value(k));
+        if (k<begin || value(k)<.55*r.pp || std::abs(double(k)-peak)<std::max(.04*n,2.*h)) return;
+        if (value(k)>value(k-1) && value(k)>=value(k+1) && value(k)-dip>=.01*r.pp) {
+            ++maxima;
+            other=k;
         }
-        if (k>=peak || curvature[(k-1)%n]>=0 || curvature[k%n]<0) continue;
-        double slope=value(k+1)-value(k-1);
-        if (slope<0 || slope>.7*dt*r.max_dp_dt || value(peak)-value(k)<.02*r.pp) continue;
-        double recovery=0;
-        for (auto j=k+1; j<peak; ++j)
-            recovery=std::max(recovery,value(j+1)-value(j-1)-slope);
-        if (recovery>.12*dt*r.max_dp_dt) shoulders.push_back(k);
+        if (k>=peak || curvature[(k-1)%n]>=0 || curvature[k%n]<0) return;
+        const double slope=value(k+1)-value(k-1);
+        if (slope<0 || slope>.7*dt*r.max_dp_dt || value(peak)-value(k)<.02*r.pp) return;
+        if (recovery-slope>.12*dt*r.max_dp_dt) {
+            ++shoulders;
+            shoulder=k;
+        }
+    };
+    // Both the running minimum and the steepest subsequent rise are
+    // shared by all candidates on the same side of the pressure peak.
+    for (auto k=peak;k>begin;) {
+        --k;
+        consider(k);
+        recovery=std::max(recovery,value(k+1)-value(k-1));
     }
-    if (maxima.size()==1) {
-        auto k=maxima.front();
-        assign(std::min(k,peak),std::max(k,peak),"sg_pair");
-    } else if (maxima.empty() && shoulders.size()==1) {
-        assign(shoulders.front(),peak,"sg_early_shoulder");
-    } else if (!maxima.empty() || !shoulders.empty()) {
+    dip=value(peak);
+    for (auto k=peak+1;k<limit;++k) consider(k);
+    if (maxima==1) {
+        assign(std::min(other,peak),std::max(other,peak),"sg_pair");
+    } else if (!maxima && shoulders==1) {
+        assign(shoulder,peak,"sg_early_shoulder");
+    } else if (maxima || shoulders) {
         c.method="ambiguous";
     }
 }
 
-std::size_t extract(Pulse& r, const Series& p, double dt, double window) {
+} // namespace
+
+// Compare two circular readings. After an equal prefix of length k,
+// the losing start and the next k starts all lose to the corresponding
+// offsets on the winning side. Each start is discarded at most once.
+// A full tie between distinct rotations means no unique beat origin.
+std::optional<std::size_t> detail::pulse_origin(std::span<const double> p) {
+    const auto n=p.size();
+    std::size_t a=0,b=1,k=0;
+    while (a<n && b<n) {
+        const auto x=p[(a+k)%n],y=p[(b+k)%n];
+        if (x==y) {
+            if (++k==n) return {};
+            continue;
+        }
+        auto& loser=x>y?a:b;
+        loser+=k+1;
+        if (a==b) ++loser;
+        k=0;
+    }
+    return std::min(a,b);
+}
+
+namespace {
+std::size_t extract(Pulse& r, Series& p, double dt, double window) {
     const auto n=p.size();
     r.period_s=dt*n;
     auto [lo,hi]=std::minmax_element(p.begin(),p.end());
@@ -217,6 +294,12 @@ std::size_t extract(Pulse& r, const Series& p, double dt, double window) {
     r.dbp=*lo;
     r.pp=*hi-*lo;
     r.map=std::accumulate(p.begin(),p.end(),0.)/n;
+    const auto flat=r.pp<=1e-13*std::max(std::abs(r.dbp),std::abs(r.sbp));
+    const auto origin=flat?std::optional<std::size_t>{}:detail::pulse_origin(p);
+    const auto start=origin.value_or(0);
+    // Evaluate all tie-breaks and time-window comparisons from the same
+    // trough. Restore the supplied phase before using any velocity or area.
+    if (start) std::rotate(p.begin(),p.begin()+start,p.end());
     std::size_t slope=0;
     for (std::size_t i=0; i<n; ++i) {
         double derivative=(p[(i+1)%n]-p[i?i-1:n-1])/(2*dt);
@@ -227,26 +310,93 @@ std::size_t extract(Pulse& r, const Series& p, double dt, double window) {
     }
     if (!std::isfinite(r.pp+r.max_dp_dt) || !std::isfinite(r.map))
         throw std::overflow_error("pressure calculation overflow");
-    if (r.pp<=1e-13*std::max(std::abs(*lo),std::abs(*hi)) || r.max_dp_dt<=0)
+    if (!flat && !origin)
+        r.morphology="repeated_cycle";
+    else if (flat || r.max_dp_dt<=0)
         r.morphology="flat_or_unresolved";
     else
         landmarks(r,p,slope,dt);
     augmentation(r,p,dt,window);
-    return slope;
+    if (start) {
+        std::rotate(p.begin(),p.end()-start,p.end());
+        auto restore=[&](Scalar& t) {
+            if (t) *t=((std::size_t(std::round(*t/dt))+start)%n)*dt;
+        };
+        restore(r.peak_s);
+        restore(r.notch_s);
+        restore(r.p1_s);
+        restore(r.p2_s);
+        restore(r.candidate.p1_s);
+        restore(r.candidate.p2_s);
+        if (r.foot_s) {
+            const double end=(n-start)*dt;
+            auto& foot=*r.foot_s;
+            foot=foot>=end?foot-end:foot+start*dt;
+            if (foot>=r.period_s) foot=0.;
+        }
+    }
+    return (slope+start)%n;
 }
 
-// Equal-duration bins for long cycles, including fractional edge samples.
-// Bound the direct cyclic correlation cost without changing the period.
-Series centered(const Series& p, std::size_t count) {
-    Series x(count);
-    const double scale=double(p.size())/count;
-    double mean=std::accumulate(p.begin(),p.end(),0.)/p.size();
-    for (std::size_t j=0; j<count; ++j) {
-        double left=j*scale, right=(j+1)*scale;
-        for (auto k=std::size_t(left); k<right && k<p.size(); ++k)
-            x[j]+=(p[k]-mean)*(std::min(right,k+1.)-std::max(left,double(k)));
+// The argmax and the ambiguity test must use the same full-resolution
+// circular correlation. Averaging a beat into a different number of bins
+// can break exact ties when the repeat length is not a whole coarse bin.
+Series correlation(const Series& up,const Series& down) {
+    const auto n=up.size();
+    const auto length=std::has_single_bit(n)?n:std::bit_ceil(2*n-1);
+    const detail::Radix2 fft(length);
+    auto transform=[&](const Series& p) {
+        const auto [lo,hi]=std::minmax_element(p.begin(),p.end());
+        const double range=*hi-*lo;
+        if (!(range>0 && std::isfinite(range))) throw std::invalid_argument("invalid pressure range");
+        std::vector<Complex> values(length);
+        // Scale before accumulating the mean and energy to avoid overflow
+        // and preserve small pulsations riding on a large pressure offset.
+        double mean=0,energy=0;
+        for (std::size_t i=0;i<n;++i) {
+            values[i]=(p[i]-*lo)/range;
+            mean+=values[i].real()/n;
+        }
+        for (std::size_t i=0;i<n;++i) {
+            values[i]-=mean;
+            energy+=std::norm(values[i]);
+        }
+        const double norm=std::sqrt(energy);
+        for (std::size_t i=0;i<n;++i) values[i]/=norm;
+        fft.transform(values,false);
+        return values;
+    };
+    auto x=transform(up), y=transform(down);
+    for (std::size_t j=0;j<length;++j) x[j]=std::conj(x[j])*y[j];
+    fft.transform(x,true);
+    Series result(n);
+    for (std::size_t lag=0;lag<n;++lag) {
+        // For a padded linear correlation, fold the negative-lag tail
+        // onto the original period, not the padded FFT length.
+        double dot=x[lag].real();
+        if (length!=n && lag) dot+=x[length-n+lag].real();
+        result[lag]=std::clamp(dot/length,-1.,1.);
     }
-    return x;
+    return result;
+}
+// Three-point parabolic offset at k. Subtracting nearly equal FFT
+// coefficients can corrupt a delay exactly on a timing bound. Instead
+// evaluate C(k+1)-C(k-1) and 2C(k)-C(k-1)-C(k+1) using differences.
+// For a circular shift, sum y[j]*(y[j+1]-y[j-1]) vanishes identically.
+Scalar peak_offset(const Beat& up,const Beat& down,std::size_t k) {
+    const auto& x=up.pressure;
+    const auto& y=down.pressure;
+    const auto n=x.size();
+    double slope=0,curvature=0;
+    for (std::size_t i=0,j=k;i<n;++i,j=(j+1)%n) {
+        const auto next=(j+1)%n,prev=j?j-1:n-1;
+        const auto a=(x[i]-x.front())/up.pulse.pp;
+        const auto b=(y[j]-y[k])/down.pulse.pp;
+        slope+=(a-b)*((y[next]-y[prev])/down.pulse.pp);
+        curvature+=((x[(i+1)%n]-x[i])/up.pulse.pp)*((y[next]-y[j])/down.pulse.pp);
+    }
+    if (!(curvature>0) || !std::isfinite(slope+curvature)) return {};
+    return std::clamp(.5*slope/curvature,-.5,.5);
 }
 } // namespace
 
@@ -255,7 +405,8 @@ Pulse analyze_pressure(std::span<const double> pressure, double dt, bool smooth,
     if (pressure.size()<16 || !(dt>0) || !std::isfinite(dt*pressure.size()))
         throw std::invalid_argument("pressure cycle needs at least 16 samples and positive dt");
     Pulse pulse;
-    extract(pulse,detail::prepare(pressure,smooth),dt,shoulder_window_s);
+    auto p=detail::prepare(pressure,smooth);
+    extract(pulse,p,dt,shoulder_window_s);
     return pulse;
 }
 
@@ -371,9 +522,89 @@ Beat analyze_flow_beat(std::span<const double> pressure, std::span<const double>
     return beat;
 }
 
+namespace {
+double clock_roundoff(double period) {
+    return 32*std::numeric_limits<double>::epsilon()*period;
+}
+
+// Also used by the simultaneous-beat API. A lag on the half-period
+// boundary has no uniquely determined direction.
+const char* unresolved(double lag,double step,double period,double bound) {
+    const auto eps=clock_roundoff(period);
+    if (std::abs(lag)>=period/2-eps) return "half_period";
+    if (lag<=0) return "nonpositive";
+    if (lag<step*(1-1e-10)) return "subsample";
+    if (lag<=bound+eps) return "timing_bound";
+    return nullptr;
+}
+
+double path_speed(double distance,double lag) {
+    const double value=distance/lag;
+    if (!std::isfinite(value) || value<=0)
+        throw std::overflow_error("path speed outside finite positive range");
+    return value;
+}
+
+void check_clock(const FootClock& c) {
+    if (!(std::isfinite(c.period_s) && c.sample_s>0 && c.period_s>2*c.sample_s &&
+          std::abs(c.onset_s)<=c.period_s &&
+          (!c.foot_s || (*c.foot_s>=0 && *c.foot_s<c.period_s))))
+        throw std::invalid_argument("invalid local foot clock");
+}
+} // namespace
+
+FootTransit foot_transit(const FootClock& up,const FootClock& down,double distance,
+                         double period,Scalar timing) {
+    check_clock(up);
+    check_clock(down);
+    const double step=std::max(up.sample_s,down.sample_s);
+    if (!(distance>0 && std::isfinite(distance) && period>2*step && std::isfinite(period)) ||
+        (timing && (!std::isfinite(*timing) || *timing<0)))
+        throw std::invalid_argument("invalid path length, reference period or relative timing bound");
+    FootTransit r;
+    r.range_status=timing?"unresolved":"not_requested";
+    if (!up.foot_s || !down.foot_s) {
+        r.status="missing";
+        return r;
+    }
+    const auto a=std::remainder(*up.foot_s,up.period_s);
+    const auto b=std::remainder(*down.foot_s,down.period_s);
+    // When the periods coincide the two local branches differ by exactly
+    // one reference period, and hence give the same observable delay.
+    const auto ambiguous=[period](double offset,double local) {
+        return local!=period && std::abs(offset)>=local/2-clock_roundoff(local);
+    };
+    if (ambiguous(a,up.period_s) || ambiguous(b,down.period_s)) {
+        r.status="local_half_period";
+        return r;
+    }
+    const double difference=(down.onset_s-up.onset_s)+b-a;
+    if (!std::isfinite(difference)) throw std::overflow_error("nonfinite foot time difference");
+    const double lag=std::remainder(difference,period);
+    if (std::abs(lag)<period/2-clock_roundoff(period)) r.delay_s=lag;
+    if (auto why=unresolved(lag,step,period,timing.value_or(0))) {
+        r.status=why;
+        return r;
+    }
+    r.status="resolved";
+    r.speed_m_s=path_speed(distance,lag);
+    if (timing) {
+        const double early=lag-*timing,late=lag+*timing;
+        auto why=unresolved(early,step,period,0);
+        if (!why) why=unresolved(late,step,period,0);
+        if (why) r.range_status=why;
+        else {
+            r.range_status="resolved";
+            r.min_speed_m_s=path_speed(distance,late);
+            r.max_speed_m_s=path_speed(distance,early);
+        }
+    }
+    return r;
+}
+
 Transit transit(const Beat& up, const Beat& down, double distance, Scalar timing) {
     auto n=up.pressure.size();
-    if (n<16 || down.pressure.size()!=n || !(up.dt>0) || up.dt!=down.dt ||
+    if (n<16 || down.pressure.size()!=n || !(up.dt>0) || !std::isfinite(n*up.dt) || up.dt!=down.dt ||
         !std::isfinite(distance) || distance<=0 ||
         (timing && (!std::isfinite(*timing) || *timing<0)))
         throw std::invalid_argument("transit requires synchronized beats and positive path length");
@@ -382,8 +613,8 @@ Transit transit(const Beat& up, const Beat& down, double distance, Scalar timing
     auto& b=down.pulse;
     const double period=n*up.dt;
     auto speed=[&](double lag,double step)->Scalar {
-        if (lag<step*(1-1e-10) || lag<=timing.value_or(0) || lag>=period/2) return {};
-        return distance/lag;
+        if (unresolved(lag,step,period,timing.value_or(0))) return {};
+        return path_speed(distance,lag);
     };
     if (a.pp>0) t.pp_ratio=b.pp/a.pp;
     if (a.foot_s && b.foot_s) {
@@ -391,58 +622,22 @@ Transit transit(const Beat& up, const Beat& down, double distance, Scalar timing
         t.foot_pwv=speed(*t.foot_delay_s,up.dt);
     }
     if (a.pp<=0 || b.pp<=0) return t;
-    const auto count=std::min<std::size_t>(n,2048);
-    t.correlation_dt=period/count;
-    auto x=centered(up.pressure,count), y=centered(down.pressure,count);
-    double norm=std::sqrt(std::inner_product(x.begin(),x.end(),x.begin(),0.))*
-                std::sqrt(std::inner_product(y.begin(),y.end(),y.begin(),0.));
-    if (!(norm>0)) return t;
-    Series corr(count);
-    for (std::size_t j=0; j<count; ++j) {
-        double dot=0;
-        for (std::size_t i=0; i<count; ++i) dot+=x[i]*y[(i+j)%count];
-        corr[j]=std::clamp(dot/norm,-1.,1.);
-    }
+    t.correlation_dt=up.dt;
+    const auto corr=correlation(up.pressure,down.pressure);
     const std::size_t k=std::max_element(corr.begin(),corr.end())-corr.begin();
-    t.correlation=corr[k];
-    for (std::size_t i=0; i<count; ++i) {
-        auto d=(i+count-k)%count;
-        if (d>1 && d<count-1 && corr[i]>=corr[k]-1e-10) {
+    const double center=corr[k];
+    t.correlation=center;
+    for (std::size_t i=0;i<n;++i) {
+        const auto d=(i+n-k)%n;
+        if (d>1 && d<n-1 && corr[i]>=center-1e-10 &&
+            corr[i]>=corr[(i+n-1)%n] && corr[i]>=corr[(i+1)%n]) {
             t.ambiguous=true;
             return t;
         }
     }
-    double location=double(k), center=corr[k];
-    double left=corr[(k+count-1)%count], right=corr[(k+1)%count];
-    if (n>count) {
-        // The coarse peak only chooses the neighborhood. Refine on the
-        // original samples, halving the search stride down to one sample.
-        auto full_x=centered(up.pressure,n), full_y=centered(down.pressure,n);
-        double denominator=std::sqrt(std::inner_product(full_x.begin(),full_x.end(),full_x.begin(),0.))*
-                           std::sqrt(std::inner_product(full_y.begin(),full_y.end(),full_y.begin(),0.));
-        auto score=[&](std::size_t lag) {
-            double sum=0;
-            for (std::size_t i=0; i<n; ++i) sum+=full_x[i]*full_y[(i+lag)%n];
-            return std::clamp(sum/denominator,-1.,1.);
-        };
-        auto index=std::size_t(std::round(double(k)*n/count))%n;
-        center=score(index);
-        for (std::size_t step=(n+count-1)/count; step; step/=2) {
-            auto a=(index+n-step)%n, b=(index+step)%n;
-            double ca=score(a), cb=score(b);
-            if (ca>center && ca>=cb) { index=a; center=ca; }
-            else if (cb>center) { index=b; center=cb; }
-        }
-        left=score((index+n-1)%n);
-        right=score((index+1)%n);
-        location=double(index);
-        t.correlation=center;
-        t.correlation_dt=up.dt;
-    }
-    double curvature=2*center-left-right;
-    if (curvature<=0 || center<left || center<right) { t.ambiguous=true; return t; }
-    double offset=.5*(right-left)/curvature;
-    t.correlation_delay_s=std::remainder((location+offset)*t.correlation_dt,period);
+    const auto offset=peak_offset(up,down,k);
+    if (!offset) { t.ambiguous=true; return t; }
+    t.correlation_delay_s=std::remainder((k+*offset)*t.correlation_dt,period);
     t.correlation_pwv=speed(*t.correlation_delay_s,t.correlation_dt);
     return t;
 }

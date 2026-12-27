@@ -20,6 +20,7 @@ build/eon-wave "$a/tree.csv" "$a/full.csv" analysis --rho 1050 --bins 12 --nonli
 
 - `--elastic-reservoir TERMINAL_CSV PD POUT` 使用完整管网的参考面积 A₀、参考波速 c₀、段长和末端参数求压力依赖顺应性。PD 为 A₀ 对应的共同参考压力，POUT 为末端流出压力，单位 Pa。使用前确认模型满足这一约定。它与 `--distributed`、`--history` 及周期平滑互斥。原有固定顺应性命令保持可用。
 - `--arrest FILE` 提供独立的两拍入口停流参考，仅作比较。用于估计历史压力的末端停流流量仍由 `terminal.csv` 提供。因此该方法依赖末端数据，不能单凭一条入口压力波形完成。
+- 原生停流表 `t,p_pa,q_m3_s[,max_volume_residual_m3]` 从零计时。[线性周期程序](periodic.md)的停流表由 `t,root_mid_p,root_mid_q` 和按 `tree.csv` 顺序排列的全部中点压力、流量组成，保留 `driven.csv` 的起始时刻。两者均要求完整两拍、入口零流量及与正常分支相同的初始入口压力。`history_check.csv` 从分支时刻起计时。
 - `--matched FILE P_REF` 加载匹配末端复算。配合任一历史模型，程序自动输出波源记录。各测点的 P、Q、A 列、时钟和入口波形须与原文件一致对应。`--nonlinear` 同时输出[变波速方向分波](nonlinear.md)，需要同步面积。
 
 | 文件 | 阅读方式 |

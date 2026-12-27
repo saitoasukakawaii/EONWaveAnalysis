@@ -5,6 +5,19 @@ on:
     paths:
       - 'examples/alastruey2009/**'
       - 'examples/alastruey2011/**'
+      - 'examples/boileau2015/**'
+      - 'tools/validate_boileau37.py'
+      - 'validation/boileau37.csv'
+      - 'examples/womersley/**'
+      - 'src/impedance.cpp'
+      - 'include/eonwave/impedance.hpp'
+      - 'src/shear.cpp'
+      - 'include/eonwave/shear.hpp'
+      - 'src/history_check.hpp'
+      - 'src/main.cpp'
+      - 'src/fft.hpp'
+      - 'tools/validate_womersley.py'
+      - 'tools/validate_shear.py'
       - 'src/valve.cpp'
       - 'include/eonwave/valve.hpp'
       - 'tools/validate_37.py'
@@ -36,8 +49,11 @@ jobs:
       - run: cmake --build build --target eon-periodic eon-wave eon-track -j2
       - run: python3 tools/validate_55.py build/eon-periodic build/eon-wave results
       - run: python3 tools/validate_37.py build/eon-periodic results/silicone37
+      - run: python3 tools/validate_boileau37.py build/eon-periodic --check
       - run: python3 tools/validate_dispersive.py build/eon-track build/eon-periodic results/dispersive
       - run: python3 tools/validate_speed.py build/eon-periodic build/eon-wave results/speed
+      - run: python3 tools/validate_womersley.py build/eon-periodic results/womersley
+      - run: python3 tools/validate_shear.py build/eon-wave results/shear
       - uses: actions/upload-artifact@v4
         with:
           name: periodic-55

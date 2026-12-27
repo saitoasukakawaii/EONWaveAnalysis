@@ -1,0 +1,10 @@
+id,from,to,length_m,area_m2,c_m_s,c_source,r_from,r_to
+AscendingAorta,1,2,0.04,0.00068146642443506,5,uniform-speed-test,,
+AorticArchA,2,3,0.03,0.00059931157742883,5,uniform-speed-test,,
+Brachiocephalic,2,4,0.035,0.0002154608961587,5,uniform-speed-test,,
+AorticArchB,3,5,0.04,0.00052628085796642,5,uniform-speed-test,,
+LeftCommonCarotid,3,6,0.1925,6.760969189913e-05,5,uniform-speed-test,,
+ThoracicAortaA,5,7,0.055,0.00044153995660751,5,uniform-speed-test,,
+ThoracicAortaB,7,8,0.105,0.00033046706338425,5,uniform-speed-test,,
+Intercostals,7,9,0.0725,0.0001007299324496,5,uniform-speed-test,,
+LeftSubclavian,5,10,0.035,5.4375628126128e-05,5,uniform-speed-test,,

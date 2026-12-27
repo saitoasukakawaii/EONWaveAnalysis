@@ -49,15 +49,16 @@ CharacteristicTree::CharacteristicTree(std::span<const Station> tree,std::span<c
             throw std::invalid_argument("expected one RCR per terminal");
         const auto& r=*by_id.at(s.id);
         r.impedance(0);
-        if (std::abs(r.proximal-v.z)>v.z*1.e-10) throw std::invalid_argument("expected Rp=Zc");
-        // pc' = (2 Rd F/(Rd+2Zc) - pc)/tau, F is the incident pressure.
-        // Exact step for linearly varying F. The reflected pressure is pc/2.
+        // P = 2F-Zc Q = pc+Rp Q, so Q = (2F-pc)/(Zc+Rp).
+        // Integrate C pc' = Q-pc/Rd exactly for linearly varying F.
+        v.half_sum=std::midpoint(r.proximal,v.z);
+        v.incident_gain=r.proximal/v.half_sum;
         v.compliance=r.compliance;
         v.distal=r.distal;
-        v.weight=1/(r.compliance/dt+.5/v.z+1/r.distal);
+        v.weight=1/(r.compliance/dt+.5/v.half_sum+1/r.distal);
         v.slope=v.weight/r.distal;
-        v.ratio=r.distal/(r.distal+2*v.z);
-        const double h=dt/(2*v.z*v.ratio*r.compliance);
+        v.ratio=r.distal/(r.distal+2*v.half_sum);
+        const double h=dt/(2*v.half_sum*v.ratio*r.compliance);
         if (!(h>0 && std::isfinite(h))) throw std::invalid_argument("invalid terminal relaxation");
         v.b=-std::expm1(-h);
         v.a=h<1.e-4?h*(.5-h*(1./6-h/24)):1-v.b/h;
@@ -87,7 +88,7 @@ CirculationPorts CharacteristicTree::ports(double venous_pa,double compliance) c
     double y=compliance/dt_,rhs=y*(venous_pa-pout_);
     for (const auto& v:tubes_) if (v.ratio>0) {
         const double incident=v.read(v.forward,v.delay-1);
-        const double base=v.weight*(v.compliance/dt_*v.pc+incident/v.z);
+        const double base=v.weight*(v.compliance/dt_*v.pc+incident/v.half_sum);
         rhs+=base/v.distal;
         y+=(1-v.slope)/v.distal;
     }
@@ -172,12 +173,12 @@ void CharacteristicTree::advance(double inflow,Scalar venous_end_pa) {
         if (v.ratio>0) {
             if (venous_end_pa) {
                 // Backward Euler, same RCR elimination as in ports().
-                v.pc=v.weight*(v.compliance/dt_*v.pc+incoming_[i]/v.z)
+                v.pc=v.weight*(v.compliance/dt_*v.pc+incoming_[i]/v.half_sum)
                     +v.slope*(*venous_end_pa-pout_);
             } else v.pc+=v.b*(2*v.ratio*v.last_incident-v.pc)
                   +2*v.ratio*v.a*(incoming_[i]-v.last_incident);
             v.last_incident=incoming_[i];
-            pressure_[i]=incoming_[i]+.5*v.pc;
+            pressure_[i]=v.incident_gain*incoming_[i]+(.5*v.z/v.half_sum)*v.pc;
         } else if (v.nonlinear) pressure_[i]=junction_pressure(i);
         else pressure_[i]/=conductance_[i];
         const double up=pressure_[v.parent];
@@ -210,7 +211,7 @@ TransientSample CharacteristicTree::sample() const {
         const auto f=v.read(v.forward,.5*v.delay),b=v.read(v.backward,.5*v.delay);
         s.pressure[i]=pout_+f+b;
         s.flow[i]=(f-b)/v.z;
-        if (v.ratio>0) s.terminal_flow[i]=(incoming_[i]-.5*v.pc)/v.z;
+        if (v.ratio>0) s.terminal_flow[i]=(incoming_[i]-.5*v.pc)/v.half_sum;
     }
     return s;
 }

@@ -4,6 +4,19 @@
 #include <map>
 
 namespace eon::wave::csv {
+inline void set_profile(auto& model,const std::string& value) {
+    if (value=="womersley") model.friction=Friction::womersley;
+    else {
+        model.profile=number(value);
+        model.friction=Friction::fixed_profile;
+    }
+}
+
+inline std::ostream& write_profile(std::ostream& out,const auto& model) {
+    if (model.friction==Friction::womersley) return out<<"womersley";
+    return out<<model.profile;
+}
+
 inline void walls(const char* path,LinearModel& model) {
     Csv csv(path);
     if (csv.header!=Row{"id","wall_time_s"}) throw std::invalid_argument("invalid wall header");
@@ -81,6 +94,68 @@ inline std::vector<RCR> terminals(const Path& path,std::vector<Edge>& tree,const
     }
     return loads;
 }
+
+// The same prescribed-load baseline is used by both periodic controls
+// and both states of an inverse fit.
+struct OperatingWall {
+    Scalar reference;
+    WallUpdate mode=WallUpdate::equilibrated;
+    MeanWallResult state{};
+    void set(const std::string& flag,const char* value) {
+        if (reference) throw std::invalid_argument("supply only one wall reference");
+        reference=number(value);
+        mode=flag=="--mean-wall"?WallUpdate::equilibrated:WallUpdate::single;
+    }
+    void apply(std::vector<Station>& tree,const std::vector<RCR>& loads,
+               const Series& q,double dt,const LinearModel& model) {
+        if (reference) state=linearize_mean_wall(tree,loads,q,dt,model,*reference,mode);
+    }
+    void write(const std::filesystem::path& dir,const std::vector<Station>& tree,
+               const std::vector<RCR>& loads,const char* source) const {
+        if (!reference) return;
+        auto file=output(dir/"operating.csv");
+        file<<"id,area_m2,c_m_s,reference_pa\n";
+        for (std::size_t i=1;i<tree.size();++i)
+            file<<tree[i].id<<','<<tree[i].vessel.area_m2<<','<<tree[i].vessel.speed_m_s<<','<<*reference<<'\n';
+        file.close();
+        // Keep node names and the original proximal resistance when replaying.
+        Csv graph(source);
+        Row row;
+        auto edges=output(dir/"operating-tree.csv");
+        edges<<"id,from,to,length_m,area_m2,c_m_s,c_source,r_from,r_to\n";
+        for (std::size_t i=1;i<tree.size();++i) {
+            if (!graph.read(row) || row[0]!=tree[i].id) throw std::runtime_error("graph changed during calculation");
+            edges<<row[0]<<','<<row[1]<<','<<row[2]<<','<<row[3]<<','<<tree[i].vessel.area_m2<<','
+                 <<tree[i].vessel.speed_m_s<<",mean-wall,"<<row[7]<<','<<row[8]<<'\n';
+        }
+        edges.close();
+        auto baseline=output(dir/"baseline.csv");
+        if (loads.empty()) {
+            baseline<<"id,r_pa_s_m3\n";
+            for (const auto& s:tree) if (s.load) baseline<<s.id<<','<<*s.load<<'\n';
+        } else {
+            baseline<<"id,rp_pa_s_m3,rd_pa_s_m3,c_m3_pa\n";
+            for (const auto& r:loads)
+                baseline<<r.id<<','<<r.proximal<<','<<r.distal<<','<<r.compliance<<'\n';
+        }
+        baseline.close();
+        auto check=output(dir/"equilibrium.csv");
+        check<<"id,method,updates,mean_mid_pa,radius_ratio,target_ratio,max_relative_residual\n";
+        for (std::size_t i=1;i<tree.size();++i)
+            check<<tree[i].id<<','<<(mode==WallUpdate::single?"single":"equilibrated")<<','
+                 <<state.updates<<','<<state.mean_pressure_pa[i]<<','<<state.radius_ratio[i]<<','
+                 <<state.target_ratio[i]<<','<<state.relative_residual<<'\n';
+        check.close();
+    }
+    void report(std::ostream& out) const {
+        if (reference)
+            out<<"\nSquare-root wall at baseline mean pressure, reference "<<*reference
+               <<" Pa. "<<state.updates<<" updates, maximum relative radius residual "
+               <<state.relative_residual<<". Geometry and proximal loads held fixed thereafter. "
+                 "Replay operating-tree.csv with baseline.csv or the estimated loads using "
+                 "the same physical parameters and no further wall update. See equilibrium.csv.\n";
+    }
+};
 
 inline void topology(const std::filesystem::path& dir,const std::vector<Station>& tree) {
     // Split each segment at the true measurement site. Keep unmeasured

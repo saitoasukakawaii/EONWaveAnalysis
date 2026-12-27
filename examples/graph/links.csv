@@ -1,0 +1,4 @@
+id,from,to,r_pa_s_m3,l_pa_s2_m3,c_m3_pa
+near,t0,f0,8e6,1e5,0
+septum,t1,f1,0,0,4e-10
+far,t2,f2,2e7,1.6e5,0

@@ -1,4 +1,5 @@
 #include "signal.hpp"
+#include "fft.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -58,11 +59,20 @@ void spectrum(Analysis& out, const Series& p, const Series& q, const Settings& c
     const double amplitude_q = amplitude(q);
     const double scale = std::max(amplitude(p), out.z*amplitude(q));
     const double noise = 1e-13*(pscale + out.z*qscale);
+    std::vector<Complex> pressure,flow;
+    if (kmax>=detail::fft_band) {
+        const detail::Transform plan(n);
+        pressure=plan.coefficients(p,kmax);
+        flow=plan.coefficients(q,kmax);
+    }
     for (std::size_t k = 0; k <= kmax; ++k) {
         Bin b{};
         b.hz = k/(out.dt*n);
         if (cfg.timing_bound_s) b.timing_phase_bound_rad = tau*b.hz * *cfg.timing_bound_s;
-        for (std::size_t j = 0; j < n; ++j) {
+        if (!pressure.empty()) {
+            b.p=pressure[k];
+            b.q=flow[k];
+        } else for (std::size_t j = 0; j < n; ++j) {
             const auto w = std::polar(1./n, -tau*k*j/n);
             b.p += (k ? p[j]-p.front() : p[j])*w;
             b.q += (k ? q[j]-q.front() : q[j])*w;

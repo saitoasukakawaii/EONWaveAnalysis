@@ -17,17 +17,17 @@ python3 examples/pulse.py > build/pulse.csv
 
 ## 递推公式
 
-采用线性、无损、均匀管段和固定实波速。给定角频率 $\\omega=2\\pi f$，叶节点三元 Windkessel 的增量阻抗为
+采用线性、无损、均匀管段和固定实波速。给定角频率 $\omega=2\pi f$，叶节点三元 Windkessel 的增量阻抗为
 
-$$Z_L=R_p+\\frac{R_d}{1+i\\omega R_d C}.$$
+$$Z_L=R_p+\frac{R_d}{1+i\omega R_d C}.$$
 
-在每个管段末端以 $Z_i$ 表示所有下游支路的等效负载。由叶节点向根部递推，$H_i=\\exp(-i\\omega L_i/c_i)$，$Z_{ci}=\\rho c_i/A_i$。
+在每个管段末端以 $Z_i$ 表示所有下游支路的等效负载。由叶节点向根部递推，$H_i=\exp(-i\omega L_i/c_i)$，$Z_{ci}=\rho c_i/A_i$。
 
-$$\\Gamma_i=\\frac{Z_i-Z_{ci}}{Z_i+Z_{ci}},\\quad
-g_i=H_i^2\\Gamma_i,\\quad
-Z_{parent}=\\left(\\sum_i\\frac{1-g_i}{Z_{ci}(1+g_i)}\\right)^{-1}.$$
+$$\Gamma_i=\frac{Z_i-Z_{ci}}{Z_i+Z_{ci}},\quad
+g_i=H_i^2\Gamma_i,\quad
+Z_{parent}=\left(\sum_i\frac{1-g_i}{Z_{ci}(1+g_i)}\right)^{-1}.$$
 
-该表达式保留往返相位，直接求解稳态谐波响应，无需设置反射次数。令根部入射压力为 1，沿树向下计算入射增益 $F_i=H_i P_{parent}/(1+g_i)$ 和总压增益 $P_i=F_i(1+\\Gamma_i)$。
+该表达式保留往返相位，直接求解稳态谐波响应，无需设置反射次数。令根部入射压力为 1，沿树向下计算入射增益 $F_i=H_i P_{parent}/(1+g_i)$ 和总压增益 $P_i=F_i(1+\Gamma_i)$。
 
 | 输出 | 定义 |
 |---|---|

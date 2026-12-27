@@ -95,15 +95,41 @@ with tempfile.TemporaryDirectory() as tmp:
             close(float(row["d2p_cycle_r2"]), 1.)
             if name == "matched":
                 close(float(row["c_qa_m_s"]), speed)
+    # eon-periodic keeps the input time origin in both branches.
+    inflow.write_text("t,q_m3_s\n"+"".join(
+        f"{5.25+i/n},{q0*(1-math.cos(omega*i/n))}\n" for i in range(n)))
     dest = run("transient", *args, "--cycles", "5", "--substeps", "5")
+    restored = run("restored", *args, "--cycles", "5", "--substeps", "5", "--drive-bins", "1")
+    assert float(rows(restored/"drive.csv")[0]["q_drive_m3_s"]) == 0.
+    for a, b in zip(rows(restored/"driven.csv"), rows(dest/"driven.csv")):
+        close(float(a["m1_mid_p"]), float(b["m1_mid_p"]))
+    run("lost-rest", *args, "--cycles", "1", "--drive-bins", "0", error="zero initial flow")
     assert len(rows(dest/"arrest.csv")) == 2*n
     for r in rows(dest/"arrest.csv"):
         assert float(r["root_mid_q"]) == 0
     for r, s in zip(rows(dest/"driven.csv"), rows(dest/"full.csv")):
         assert abs(float(r["m1_mid_p"])-float(s["m1_mid_p"])) < 2.
     ct = rows(dest/"parameters.csv")[0]["ct"]
-    subprocess.run([analysis, dest/"tree.csv", dest/"driven.csv", dest/"combined",
-                    "--rho", "1050", "--distributed", dest/"terminal.csv", ct, "1200"], check=True)
+    audit = [analysis, dest/"tree.csv", dest/"driven.csv", dest/"combined",
+             "--rho", "1050", "--distributed", dest/"terminal.csv", ct, "1200", "--arrest"]
+    subprocess.run([*audit, dest/"arrest.csv"], check=True)
+    reference = rows(dest/"combined"/"history_check.csv")
+    assert len(reference) == 2*n
+    for i, (r, a) in enumerate(zip(reference, rows(dest/"arrest.csv"))):
+        close(float(r["t"]), i/n)
+        close(float(r["arrest_pa"]), float(a["root_mid_p"]))
+    for index, value, message in [(0, "0", "time mismatch"), (1, "0", "initial states"),
+                                  (2, "0.0001", "zero inflow"), (3, "nan", "invalid number"),
+                                  (4, "m2_mid_q", "invalid arrest header")]:
+        with (dest/"arrest.csv").open() as file:
+            data = list(csv.reader(file))
+        data[0 if index == 4 else 1][index] = value
+        with (d/"bad.csv").open("w", newline="") as file:
+            csv.writer(file).writerows(data)
+        invalid = audit.copy()
+        invalid[3] = d/"invalid"
+        proc = subprocess.run([*invalid, d/"bad.csv"], text=True, capture_output=True)
+        assert proc.returncode and message in proc.stderr and not invalid[3].exists(), proc
     assert len(rows(dest/"combined"/"history.csv")) == 2*n
     for row in rows(dest/"combined"/"local_speed.csv"):
         assert row["velocity_source"] == "Q/Aref"
