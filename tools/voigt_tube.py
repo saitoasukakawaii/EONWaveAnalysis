@@ -12,6 +12,8 @@ SITES = (1/6, 1/2, 5/6)
 CYCLES, TOP, ARCHIVE = 10, 12, 48
 LEVELS = (.075, .15, .30, .60)
 MESHES = (81, 159, 321, 639, 1281)
+GRID_CELLS = (159, 321, 639, 1281)
+GRID_STEPS = (40992, 81984, 163968)
 FIELDS = ("p", "q", "a")
 INTERIOR = "interior_gradient"
 KEYS = ("boundary", "cells", "steps_per_cell", "amplitude_m_s")
@@ -31,3 +33,11 @@ def cases():
 
 def params(key):
     return dict(zip(KEYS, key))
+
+
+def grid_cases():
+    # Vary the spatial and temporal axes separately. Every mesh has cell
+    # centres at x/L = 1/6, 1/2 and 5/6, including the two intermediate meshes.
+    for steps in GRID_STEPS:
+        for n in GRID_CELLS:
+            yield INTERIOR, n, steps/n, .60

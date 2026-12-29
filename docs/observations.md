@@ -1,6 +1,6 @@
 # 在实测时刻比较周期模型
 
-`eon-periodic --observations FILE.csv` 把中点解直接合成到各处观测时刻。可附加 `--fit-bins J` 分析幅值和相位，也可给 `--clock-bound S` 检查共同的时间偏差是否会改变多个模型的排序。三项均不改变入口、管壁、末端负载或解出的谐波。
+`eon-periodic --observations FILE.csv` 把中点解直接合成到各处观测时刻。用 `--fit-bins J` 分析幅值和相位，`--clock-bound S` 检查共同的时间偏差是否会改变多个模型的排序，`--observation-changes` 定位哪些谐波让整拍误差增加或降低。观测处理不改变入口、管壁、末端负载或解出的谐波。
 
 ## 运行
 
@@ -12,8 +12,11 @@ d=results/observed/27
 build/eon-periodic "$d/graph.csv" "$d/r.csv" results/observed/inflow.csv results/compare \
   --resistance pure --rho 1050 --mu .0025 --profile 9 --pout 432.6 \
   --mean-wall 0 --walls "$d/walls.csv" --third-order --drive-bins 20 --bins 60 \
-  --sites "$d/sites.csv" --observations "$d/observations.csv" --fit-bins 20 --clock-bound .005
+  --sites "$d/sites.csv" --observations "$d/observations.csv" --fit-bins 20 --clock-bound .005 \
+  --observation-changes
 ```
+
+在第二条命令中加入 [`--harmonic-balance`](harmonic-balance.md)，即可在所有观测表中增加 `balance` 模型。比较时各模型共用同一入口、采样位置和观测时钟。参见[八站流量与压力对照](balance-validation.md#b5-硅胶管网的八处实测)。
 
 **输入表**固定为 `id,t,p_pa,q_m3_s`。每行可以只有压力或流量，缺少的一项留空。`id` 为管段编号，取该段中点，`root` 表示入口。`t` 为秒，与入口文件使用同一时基。每个位置的每个通道各自按时间严格递增，允许跨过周期边界，允许各站、P 和 Q 在不同时间采样。保留全部记录，含重复覆盖的相位。`--sites` 只筛选常规波形输出，观测表可指定树上的任何站点。如下为格式示例
 
@@ -35,8 +38,25 @@ $Y_0+2\operatorname{Re}\sum_{h=1}^{H}Y_h\exp(i2\pi h(t_i-t_0)/T)$。
 | `observation_modes.csv` | $J>0$ 时输出。实测拟合和模拟的双边 Fourier 系数，含直流。SI 单位 |
 | `observation_bands.csv` | $J>0$ 时输出。给出 1 到 $J$ 次，并在覆盖时列 1–5、5–20 两个频段。每个区间含两端，同一区间只出现一次 |
 | `observation_clock.csv` | 指定时差范围时输出。`site` 逐站，`mean` 为同一物理量各站 RMS 百分数的算术平均。`reference` 留空为绝对评分，有值为 `model` 减 `reference` 的百分点差 |
+| `observation_changes.csv` | 指定 `--observation-changes` 且至少计算了两个模型时输出。按原时刻分解每对模型的 RMSE 差与 RMS 百分点差，含直流及全部响应阶数 |
 
 整拍 RMS 百分数按 [Boileau 等（2015）第 3.8 节](https://doi.org/10.1002/cnm.2732)的[压力逐样本、流量峰值分母](boileau37.md#按实验时钟比较)计算。任一压力非正或流量峰值非正时相应百分数留空，涉及该通道的时差范围省略，组均值不会悄悄剔除该站。常值记录的去均值相对误差留空。
+
+## 哪些谐波改变了整拍误差
+
+按 `id,field,model,reference` 分组，将 `rmse_contribution` 从 0 阶加到 $H$ 阶，得到模型减参照的 RMSE 差，单位为 Pa 或 m³/s。同样求和 `rms_contribution_pp` 得到 `rms_pct` 的百分点差。负值表示降低误差。即使未设 `--fit-bins` 或测量只覆盖部分周期，也可以计算。不对任何一组信号移动时钟。
+
+以 $a,b$ 分别表示模型和参照在实测时刻的预测，$y$ 为观测。令 $\delta_{ih}$ 表示预测差 $a_i-b_i$ 中第 $h$ 次谐波的实数贡献，正频率包括共轭项。定义 $E(a)=\sqrt{\sum_i[w_i(a_i-y_i)]^2/n}$。对 RMSE 取 $w_i=1$，对压力百分数取 $100/y_i$，对流量百分数取 $100/\max y$。由平方差恒等式得到
+
+$$
+E(a)-E(b)=\sum_{h=0}^H c_h,\qquad
+c_h=\frac{\sum_i w_i^2\delta_{ih}\big[(a_i-y_i)+(b_i-y_i)\big]}
+{n[E(a)+E(b)]}.
+$$
+
+这里保留两条完整残差，在模型和参照之间对称地分配交叉项。此分解可用于不均匀采样和逐时刻压力权重，不依赖谐波在采样点上正交。单项可能与整拍差异号，或比总差的绝对值更大。两组残差均为零时约定各项为零。归一化分母不适用时仅给出原单位的贡献。C++ 接口 [`observation_changes`](../include/eonwave/observation.hpp) 允许两个模型带宽不同，较短的频谱补零。
+
+[八站实测验证](balance-validation.md#b5-硅胶管网的八处实测)独立改变每个谐波，分别计算给参照加上 $\delta_h$ 和从模型中减去 $\delta_h$ 时的平方误差。将 $E(b+\delta_h)^2-E(b)^2$ 与 $E(a)^2-E(a-\delta_h)^2$ 取平均，再除以 $E(a)+E(b)$，核对逐项贡献。它解释的是当前误差指标的变化，不能据此归因某个物理参数。
 
 ## 频域拟合
 

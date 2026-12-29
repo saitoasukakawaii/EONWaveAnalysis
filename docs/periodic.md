@@ -8,6 +8,8 @@
 
 [`--third-order`](third-order.md) 另给出三阶累计解及各阶增量，`--drive-bins K` 可单独限制入口频带。参见[九段网络的 68 拍收敛与负载迁移](jcj9.md)。
 
+[`--harmonic-balance`](harmonic-balance.md) 在保留频带内迭代全非线性管树，可单独使用或与二、三阶解一同输出。[独立验证](balance-validation.md)分别检查方程残差、频带、时空网格和实测一致性。
+
 给定独立的压力或流量记录，`--observations FILE.csv` 可[按原时间戳计算误差](observations.md)，支持各站采用不同采样时间。`--fit-bins` 和 `--clock-bound` 分别用于频带比较和共同时间偏移下的模型排序。
 
 若输入截面对应已知参考压，可用 [`--mean-wall PA`](mean-wall.md) 求运行平均压力下的工作点。`--resistance pure` 接受 `id,r_pa_s_m3`，`--resistance explicit` 接受 `id,rp_pa_s_m3,rd_pa_s_m3,c_m3_pa`。后者在 `--cycles` 中也支持非匹配的近端电阻。另见[37 段实验复算](boileau37.md)。
@@ -40,7 +42,7 @@ AorticArchA
 Intercostals
 ```
 
-该选项限制整拍、启动和停流、传播、谐波、二阶和三阶波形的写出。完整拓扑、所有末端、工作点及各阶振幅表仍保留。求解仍覆盖全树，节省的是重建波形的时间及文件大小。要求全树通道配对的后处理应使用未筛选的记录。[测试](../tests/periodic_sites.py)将筛选结果与全量对应列逐项比较。
+该选项限制整拍、启动和停流、传播、谐波、二阶、三阶和谐波平衡波形的写出。完整拓扑、所有末端、工作点、各阶振幅表和逐段功率表仍保留。求解仍覆盖全树，节省的是重建波形的时间及文件大小。要求全树通道配对的后处理应使用未筛选的记录。[测试](../tests/periodic_sites.py)将筛选结果与全量对应列逐项比较。
 
 ## 管段两端的波形
 

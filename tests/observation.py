@@ -59,6 +59,27 @@ with tempfile.TemporaryDirectory() as base:
         assert abs(float(a[name+"_re"])-12e-6*math.cos(.41)) < 1e-18
         assert abs(float(a[name+"_im"])-12e-6*math.sin(.41)) < 1e-18
     assert len(rows(result/"observation_traces.csv")) == len(lines)
+    assert not (result/"observation_changes.csv").exists()
+    changes = "--observation-changes"
+    run("single", *opts, changes, fail="multiple models")
+    run("missing-obs", changes, "--second-order", fail="require --observations")
+    run("twice", *opts, "--second-order", changes, changes, fail="duplicate")
+    paired = run("paired", *opts, "--second-order", changes)
+    assert not (paired/"observation_modes.csv").exists()
+    diffs = rows(paired/"observation_changes.csv")
+    scores = rows(paired/"observation_scores.csv")
+    assert len(diffs) == 3*13
+    for site, field in (("root", "q"), ("1", "p"), ("1", "q")):
+        a, b = [r for r in scores if r["id"] == site and r["field"] == field]
+        terms = [r for r in diffs if r["id"] == site and r["field"] == field]
+        assert [int(r["h"]) for r in terms] == list(range(13))
+        assert all(r["model"] == b["model"] and r["reference"] == a["model"] for r in terms)
+        for col, metric in (("rmse_contribution", "rmse"), ("rms_contribution_pp", "rms_pct")):
+            if a[metric]:
+                value = math.fsum(float(r[col]) for r in terms)
+                assert math.isclose(value, float(b[metric])-float(a[metric]), abs_tol=1.e-10)
+            else:
+                assert all(r[col] == "" for r in terms)
     # Observation processing never changes the propagation or matches a time offset.
     original = run("plain")
     assert not (original/"observation_scores.csv").exists()

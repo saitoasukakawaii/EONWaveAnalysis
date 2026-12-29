@@ -4,6 +4,7 @@
 #include <eonwave/opening_law.hpp>
 #include <eonwave/dispersive.hpp>
 #include <eonwave/harmonic_cycle.hpp>
+#include <eonwave/harmonic_balance.hpp>
 #include <eonwave/periodic.hpp>
 #include <eonwave/observation.hpp>
 #include <eonwave/pressure_pair.hpp>
@@ -27,6 +28,7 @@ int main() {
     for (std::size_t j=0;j<t.size();++j) t[j]=j*dt;
     const auto fit=fit_observations(t,a,1.,4);
     const auto score=compare_observations(t,a,1.,fit.modes,ObservedField::pressure,true);
+    if (observation_changes(t,a,1.,fit.modes,fit.modes,ObservedField::pressure).at(0).rmse!=0.) return 35;
     if (!score.clock || observation_range({&*score.clock,1},.002).maximum!=0.) return 20;
     auto pressure=analyze_pressure_pair(t,a,b,1.,.01,20.);
     if (fit_wall(a,u,dt,area,1060.,10).status!="flat_pressure") return 19;
@@ -71,6 +73,12 @@ int main() {
     model.friction=Friction::fixed_profile;
     auto quadratic=solve_second_order(tree,graph.loads,drive,dt,10,model);
     auto cubic=solve_third_order(tree,graph.loads,drive,dt,10,model);
+    auto balance=solve_harmonic_balance(tree,graph.loads,drive,dt,10,model,{.probe_tail=true});
+    if (balance.budgets.size()!=1 || balance.tail.size()!=10 ||
+        balance.port_powers.size()!=2 || !balance.port_powers[1].rcr ||
+        !(balance.port_powers[1].total_w()>0.) ||
+        balance.budgets.front().speed_upper>=1. || balance.verification.relative_residual>1.e-9 ||
+        balance.endpoints(1,true).end.area_m2.size()!=drive.size()) return 34;
     if (cubic.bins.size()!=11 || cubic.second.product_samples<=40 ||
         cubic.endpoints(1,true).end.area_m2.size()!=drive.size()) return 32;
     if (std::abs(quadratic.signals(0).second[0]-drive[0])>1.e-17) return 8;

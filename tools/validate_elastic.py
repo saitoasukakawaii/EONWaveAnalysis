@@ -78,8 +78,8 @@ def prepare(folder, b, count):
     return q, high
 
 
-def predict(folder, b, count, q, order):
-    prefix = {1: "", 2: "second_order_", 3: "third_order_"}[order]
+def predict(folder, b, count, q, model):
+    prefix = {"second": "second_order_", "third": "third_order_", "balance": "balance_"}.get(model, "")
     mid = read(folder/(prefix[:-1]+".csv" if prefix else "full.csv"))
     ends = {}
     for row in read(folder/(prefix+"ends.csv")):
@@ -95,7 +95,7 @@ def predict(folder, b, count, q, order):
     residual = {}
     if b == 4:
         left, right = ends["left0"], ends["right0"]
-        pressure = "total" if order > 1 else "p"
+        pressure = "total" if prefix else "p"
         residual["max_flow_error_m3_s"] = max(abs(float(a["q_end_m3_s"])-float(l["q_start_m3_s"])-
                                                  float(r["q_start_m3_s"])) for a, l, r in zip(end, left, right))
         residual["max_pressure_error_pa"] = max(abs(float(a[pressure+"_end_pa"])-float(v[pressure+"_start_pa"]))
@@ -123,7 +123,7 @@ def predict(folder, b, count, q, order):
     return predictions, residual
 
 
-def solve(exe, folder, b, count, mode):
+def solve(exe, folder, b, count, mode, factor=2):
     folder.mkdir(parents=True)
     q, high = prepare(folder, b, count)
     options = [] if mode == "fixed" else ["--mean-wall", str(diastole[b])]
@@ -131,14 +131,18 @@ def solve(exe, folder, b, count, mode):
         options.append("--second-order")
     elif mode == "cubic":
         options.append("--third-order")
+    elif mode == "balance":
+        options += ["--third-order", "--harmonic-balance", "--drive-bins", str(high),
+                    "--balance-tol", "1e-11", "--balance-shift", ".06", "--balance-iterations", "240"]
     out = folder/"out"
     subprocess.run([exe, folder/"tree.csv", folder/"outlets.csv", folder/"drive.csv", out,
                     "--resistance", "explicit", "--sites", folder/"sites.csv", "--rho", str(rho),
                     "--mu", str(mu), "--profile", "womersley" if mode == "wom" else profile[b],
-                    "--ends", "--area", "--bins", str(2*high), *options], check=True, stdout=subprocess.DEVNULL)
-    labels = {"mean": ["mean", "second"], "cubic": ["mean", "second", "third"]}
-    for order, label in enumerate(labels.get(mode, [mode]), 1):
-        data, residual = predict(out, b, count, q, order)
+                    "--ends", "--area", "--bins", str(factor*high), *options], check=True, stdout=subprocess.DEVNULL)
+    labels = {"mean": ["mean", "second"], "cubic": ["mean", "second", "third"],
+              "balance": ["mean", "second", "third", "balance"]}
+    for label in labels.get(mode, [mode]):
+        data, residual = predict(out, b, count, q, label)
         yield label, data, residual
 
 

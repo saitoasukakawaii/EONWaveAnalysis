@@ -14,7 +14,7 @@ orders = ("linear", "second", "third")
 
 
 def signals(directory, model, high, n, middle, loads, children, q0):
-    prefix = "" if model == "linear" else model+"_order_"
+    prefix = {"linear": "", "balance": "balance_"}.get(model, model+"_order_")
     table = rows(directory/(prefix+"harmonics.csv"))
     spectra, ends = defaultdict(list), defaultdict(dict)
     for row in table:

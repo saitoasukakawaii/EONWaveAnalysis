@@ -17,7 +17,7 @@ except ImportError:
 
 from validate_graph9 import dump, project, rows
 from voigt_tube import (A0, ARCHIVE, C0, CAP, E, FIELDS, INTERIOR, L, LEVELS, MESHES, MODULUS, MU, PERIOD,
-                        PHI, RD, RHO, RP, SITES, TOP, cases, params)
+                        PHI, RD, RHO, RP, SITES, TOP, cases, grid_cases, params)
 
 WEIGHTS = np.r_[1., np.full(TOP, 2.)]
 NAMES = ("linear", "second", "third")
@@ -27,15 +27,18 @@ BANDS = dict(drive=(1, 4), mixed=(2, 3), quadratic=(5, 8), cubic=(6, 7, 9, 12))
 @dataclass
 class Record:
     spectrum: np.ndarray  # P, Q and A-A0 by nonnegative harmonic and site
-    tail: np.ndarray      # RMS beyond TOP for each field and site
+    tail: np.ndarray      # RMS beyond the retained band for each field and site
     work: np.ndarray      # measured pressure-area loop integral
 
 
-def read(source):
-    checks = iter(rows(source/"voigt-tube-quality.csv"))
-    waves = iter(rows(source/"voigt-tube-native.csv"))
+def read(source, high=TOP, grid=False):
+    if not 0 <= high <= ARCHIVE:
+        raise ValueError("reference does not resolve the requested band")
+    stem = "balance-grid" if grid else "voigt-tube"
+    checks = iter(rows(source/f"{stem}-quality.csv"))
+    waves = iter(rows(source/f"{stem}-native.csv"))
     result = {}
-    for key in cases():
+    for key in (grid_cases() if grid else cases()):
         spectrum = np.zeros((len(FIELDS), ARCHIVE+1, len(SITES)), complex)
         tail = np.zeros((len(FIELDS), len(SITES)))
         work = np.zeros(len(SITES))
@@ -65,16 +68,15 @@ def read(source):
         if (not np.isfinite(spectrum).all() or (spectrum[:, 0].imag != 0).any()
                 or not np.all(np.isfinite(tail) & (tail >= 0))):
             raise ValueError("invalid reference energy or spectrum")
-        # The archive tail starts after h=48. The 12-harmonic model also
-        # omits h=13..48, all below Nyquist and each with a negative partner.
-        omitted = 2*np.sum(abs(spectrum[:, TOP+1:])**2, axis=1)
-        result[key] = Record(spectrum[:, :TOP+1], np.sqrt(tail**2+omitted), work)
+        # All archived positive modes lie below Nyquist and have a negative partner.
+        omitted = 2*np.sum(abs(spectrum[:, high+1:])**2, axis=1)
+        result[key] = Record(spectrum[:, :high+1], np.sqrt(tail**2+omitted), work)
     if next(checks, None) is not None or next(waves, None) is not None:
         raise ValueError("extra reference data")
     return result
 
 
-def model(exe, folder, amplitude, tau):
+def solve(exe, folder, amplitude, tau, high, options):
     folder.mkdir(parents=True)
     phase = np.arange(128)/128
     drive = A0*amplitude*(np.sin(2*np.pi*phase)+.5*np.sin(8*np.pi*phase))
@@ -85,11 +87,16 @@ def model(exe, folder, amplitude, tau):
     dump(folder/"rcr.csv", [dict(id="t2", rp_pa_s_m3=RP, rd_pa_s_m3=RD, c_m3_pa=CAP)])
     out = folder/"out"
     subprocess.run([exe, folder/"tree.csv", folder/"rcr.csv", folder/"input.csv", out,
-                    "--resistance", "explicit", "--third-order", "--area", "--drive-bins", "4",
-                    "--bins", str(TOP), "--rho", str(RHO), "--pout", "0", "--mu", str(MU),
+                    "--resistance", "explicit", *options, "--area", "--drive-bins", "4",
+                    "--bins", str(high), "--rho", str(RHO), "--pout", "0", "--mu", str(MU),
                     "--profile", "2", "--wall-time", str(tau)], check=True, stdout=subprocess.DEVNULL)
+    return out
+
+
+def spectra(out, files, high):
+    phase = np.arange(128)/128
     result = []
-    for file in ("full", "second_order", "third_order"):
+    for file in files:
         records = rows(out/(file+".csv"))
         if not np.array_equal([float(r["t"]) for r in records], phase*PERIOD):
             raise ValueError("unexpected model clock")
@@ -98,14 +105,20 @@ def model(exe, folder, amplitude, tau):
         values[2] -= A0
         z = np.fft.rfft(values, axis=1)/len(phase)
         scale = np.array([MODULUS, A0*C0, A0])[:, None, None]
-        if not np.all(np.isfinite(z)) or np.max(abs(z[:, TOP+1:]/scale)) > 1.e-12:
+        if not np.all(np.isfinite(z)) or np.max(abs(z[:, high+1:]/scale)) > 1.e-12:
             raise ValueError("nonfinite or unprojected field")
-        result.append(z[:, :TOP+1])
+        result.append(z[:, :high+1])
     return np.array(result)
 
 
+def model(exe, folder, amplitude, tau):
+    out = solve(exe, folder, amplitude, tau, TOP, ["--third-order"])
+    return spectra(out, ("full", "second_order", "third_order"), TOP)
+
+
 def energy(spectrum):
-    return np.sum(abs(spectrum)**2*WEIGHTS[:, None], axis=(-2, -1))
+    return np.sum(abs(spectrum[..., 0, :])**2, axis=-1)+2*np.sum(abs(spectrum[..., 1:, :])**2,
+                                                                axis=(-2, -1))
 
 
 def relative(pred, base, tail=0.):

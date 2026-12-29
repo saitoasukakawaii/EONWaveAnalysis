@@ -2,6 +2,7 @@
 #include "csv.hpp"
 #include <eonwave/observation.hpp>
 #include <eonwave/third_order.hpp>
+#include <eonwave/harmonic_balance.hpp>
 #include <map>
 #include <set>
 #include <string_view>
@@ -11,14 +12,18 @@ struct ObservationOptions {
     const char* file{};
     std::optional<unsigned> fit_bins;
     Scalar clock;
+    bool changes=false;
     void set(std::string_view name,const char* value) {
-        if (name=="--observations" && !file) file=value;
+        if (name=="--observation-changes" && !changes) changes=true;
+        else if (name=="--observations" && !file) file=value;
         else if (name=="--fit-bins" && !fit_bins) fit_bins=number<unsigned>(value);
         else if (name=="--clock-bound" && !clock) clock=number(value);
         else throw std::invalid_argument("duplicate "+std::string(name));
     }
-    void check(unsigned bins) const {
-        if (!file && (fit_bins || clock)) throw std::invalid_argument("observation settings require --observations");
+    void check(unsigned bins,bool multiple) const {
+        if (!file && (fit_bins || clock || changes))
+            throw std::invalid_argument("observation settings require --observations");
+        if (changes && !multiple) throw std::invalid_argument("--observation-changes requires multiple models");
         if (fit_bins && *fit_bins>bins) throw std::invalid_argument("--fit-bins must not exceed --bins");
         if (clock && *clock<0) throw std::invalid_argument("negative --clock-bound");
     }
@@ -31,6 +36,7 @@ class ObservationTable {
         std::vector<Complex> modes;
         ObservationScore score;
         std::map<std::pair<unsigned,unsigned>,std::optional<BandError>> bands;
+        std::vector<std::vector<ObservationChange>> changes;
     };
     struct Channel {
         std::string id;
@@ -73,7 +79,8 @@ class ObservationTable {
 
 public:
     void prepare(const ObservationOptions& options,std::span<const Station> tree,double origin,
-                 const PeriodicSolution& linear,const SecondOrderSolution* second,const ThirdOrderSolution* third) {
+                 const PeriodicSolution& linear,const SecondOrderSolution* second,const ThirdOrderSolution* third,
+                 const BalanceSolution* balance) {
         settings=options;
         if (!settings.file) return;
         Csv input(settings.file);
@@ -112,6 +119,11 @@ public:
                         m.modes.push_back(field==ObservedField::pressure?value.mid_p:value.mid_q);
                     }
                     m.score=compare_observations(t,c.measured,period,m.modes,field,settings.clock.has_value());
+                    if (settings.changes) {
+                        for (std::size_t k=0;k+1<c.models.size();++k)
+                            m.changes.push_back(observation_changes(t,c.measured,period,m.modes,
+                                                                   c.models[k].modes,field));
+                    }
                     auto band=[&](unsigned lo,unsigned hi) {
                         m.bands[{lo,hi}]=compare_band(c.fit,m.modes,lo,hi);
                     };
@@ -122,6 +134,7 @@ public:
                 add("linear",linear);
                 if (second) add("second",*second);
                 if (third) add("third",*third);
+                if (balance) add("balance",*balance);
                 if (settings.clock) {
                     add_ranges(c.id,field,{&c});
                     groups[field].push_back(&c);
@@ -139,7 +152,11 @@ public:
         scores<<"id,field,model,samples,period_s,largest_gap_s,fit_bins,condition_bound,fit_rms,"
                 "fundamental_floor,bias,rmse,rms_pct,ac_l2_pct\n";
         traces<<"id,field,model,t,measured,simulated,residual\n";
-        std::ofstream modes,bands;
+        std::ofstream modes,bands,changes;
+        if (settings.changes) {
+            changes=output(dir/"observation_changes.csv");
+            changes<<"id,field,model,reference,h,hz,rmse_contribution,rms_contribution_pp\n";
+        }
         if (settings.fit_bins.value_or(0)) {
             modes=output(dir/"observation_modes.csv");
             modes<<"id,field,model,h,hz,measured_re,measured_im,simulated_re,simulated_im\n";
@@ -170,10 +187,19 @@ public:
                 else bands<<",,,";
                 bands<<'\n';
             }
+            for (std::size_t k=0;k<m.changes.size();++k) {
+                const auto& delta=m.changes[k];
+                for (std::size_t h=0;h<delta.size();++h) {
+                    changes<<prefix<<c.models[k].name<<','<<h<<','<<h/f.period_s<<','<<delta[h].rmse<<',';
+                    if (delta[h].relative_rms_pp) changes<<*delta[h].relative_rms_pp;
+                    changes<<'\n';
+                }
+            }
         }
         scores.close();
         traces.close();
         if (modes.is_open()) {modes.close(); bands.close();}
+        if (changes.is_open()) changes.close();
         if (settings.clock) {
             auto file=output(dir/"observation_clock.csv");
             file<<"scope,id,field,sites,model,reference,bound_s,nominal,minimum,maximum,min_gap,max_gap\n";
@@ -194,6 +220,10 @@ public:
         if (settings.fit_bins.value_or(0))
             out<<"observation_modes.csv uses two-sided coefficients. observation_bands.csv normalizes by "
                  "the measured fundamental. Check the phase gap, condition bound and residual first.\n";
+        if (settings.changes)
+            out<<"observation_changes.csv splits model minus reference RMSE at the supplied times. "
+                 "Sum DC and all positive harmonics for each pair. Contributions use the full residuals "
+                 "of both models and can have either sign. Relative changes are in percentage points.\n";
         if (settings.clock)
             out<<"observation_clock.csv bounds mean RMS percentages over a shared simulated time shift "
                   "of +/- "<<*settings.clock<<" s. Paired rows subtract the reference at the same shift "

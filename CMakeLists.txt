@@ -142,6 +142,22 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
                      $<TARGET_FILE:eon-periodic>)
             add_test(NAME periodic_drive COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/third_order.py
                      $<TARGET_FILE:eon-periodic>)
+            add_test(NAME harmonic_balance_cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/harmonic_balance.py
+                     $<TARGET_FILE:eon-periodic>)
+            add_test(NAME balance_collocation COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/audit_balance.py
+                     $<TARGET_FILE:eon-periodic> --check)
+            add_test(NAME balance_tube COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_balance_tube.py
+                     $<TARGET_FILE:eon-periodic> --check)
+            add_test(NAME balance_silicone37 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_balance37.py
+                     $<TARGET_FILE:eon-periodic> --check)
+            add_test(NAME balance_adan56 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_balance56.py
+                     $<TARGET_FILE:eon-periodic> --check)
+            add_test(NAME balance_tail COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_balance_tail.py
+                     $<TARGET_FILE:eon-periodic> --check)
+            add_test(NAME balance_elastic COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_balance_elastic.py
+                     $<TARGET_FILE:eon-periodic> --check)
+            add_test(NAME balance_jcj9 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_balance9.py
+                     $<TARGET_FILE:eon-periodic> --check)
             add_test(NAME observation_cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/observation.py
                      $<TARGET_FILE:eon-periodic>)
             add_test(NAME nonlinear_voigt37 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_voigt37.py
@@ -174,7 +190,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
                      $<TARGET_FILE:eon-wave> --check)
             add_test(NAME separation_observations COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_separation.py
                      $<TARGET_FILE:eon-periodic> $<TARGET_FILE:eon-wave> --check)
-            set_tests_properties(separation_observations voigt37_spectra PROPERTIES SKIP_RETURN_CODE 77
+            set_tests_properties(separation_observations voigt37_spectra balance_collocation balance_tube
+                balance_silicone37 balance_tail PROPERTIES SKIP_RETURN_CODE 77
                 ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;VECLIB_MAXIMUM_THREADS=1")
             add_test(NAME pressure_pair COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pressure_pair.py
                      $<TARGET_FILE:eon-wave>)

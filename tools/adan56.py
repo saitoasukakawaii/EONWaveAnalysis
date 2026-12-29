@@ -119,7 +119,7 @@ def reference(method):
 
 
 def solve(exe, folder, slices, bins, loaded, profile="2", shape="linear", sampled=False, second=False,
-          third=False, drive_bins=None, sigma=0.):
+          third=False, drive_bins=None, sigma=0., balance_shift=None, balance_tail=False):
     folder.mkdir(parents=True)
     mesh, loads = geometry()
     prepare(folder, mesh, loads, slices, shape)
@@ -138,6 +138,11 @@ def solve(exe, folder, slices, bins, loaded, profile="2", shape="linear", sample
         options.append("--third-order")
     elif second:
         options.append("--second-order")
+    if balance_shift is not None:
+        options.extend(["--harmonic-balance", "--balance-shift", str(balance_shift),
+                        "--balance-iterations", "480"])
+    if balance_tail:
+        options.append("--balance-tail")
     subprocess.run([exe, folder/"tree.csv", folder/"rcr.csv", folder/"flow.csv", out, "--bins", str(bins),
                     "--resistance", "explicit", "--sites", folder/"selection.csv", "--profile", profile,
                     "--rho", str(rho), "--mu", str(mu), *options], check=True, stdout=subprocess.DEVNULL)
@@ -164,8 +169,14 @@ def solve(exe, folder, slices, bins, loaded, profile="2", shape="linear", sample
         return {(k, f): [scale*float(r[f"m{k}_mid_{f}"]) for r in table]
                 for k in sites for f, _, scale in fields}
 
-    if third:
-        return {mode: values(name) for mode, name in (("mean", "full.csv"), ("second", "second_order.csv"),
-                                                       ("third", "third_order.csv"))}
+    if third or balance_shift is not None:
+        solutions = {"mean": values("full.csv")}
+        if second or third:
+            solutions["second"] = values("second_order.csv")
+        if third:
+            solutions["third"] = values("third_order.csv")
+        if balance_shift is not None:
+            solutions["balance"] = values("balance.csv")
+        return solutions
     return (values("full.csv"), float(param["mean_root_pa"])/float(param["mean_q_m3_s"]),
             values("second_order.csv") if second else None)

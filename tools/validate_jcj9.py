@@ -24,7 +24,11 @@ def wave(spectrum):
 
 
 def reference(source, tau=4.16879205842971):
-    loads = rows(source/"jcj9-loads.csv")
+    return decode(rows(source/"jcj9-loads.csv"), rows(source/"jcj9-drive.csv"),
+                  rows(source/"jcj9-native.csv"), rows(source/"jcj9-tail.csv"), tau)
+
+
+def decode(loads, inlet, data, tail, tau):
     keys = ("rp_pa_s_m3", "rd_pa_s_m3", "c_m3_pa")
     explicit = {r["id"]: {k: float(r[k]) for k in keys} for r in loads}
     if len(loads) != 5 or len(explicit) != 5 or any(
@@ -32,9 +36,6 @@ def reference(source, tau=4.16879205842971):
             for o in explicit.values()):
         raise ValueError("archived RCR mismatch")
     names = [v["id"] for v in rows(fixture/"arteries.csv")]
-    data = rows(source/"jcj9-native.csv")
-    tail = rows(source/"jcj9-tail.csv")
-    inlet = rows(source/"jcj9-drive.csv")
     if ([(r["id"], int(r["h"])) for r in data] != [(s, h) for s in names for h in range(max_bin+1)]
             or [r["id"] for r in tail] != names or [int(r["h"]) for r in inlet] != list(range(max_bin+1))):
         raise ValueError("missing, shuffled or duplicate harmonics")

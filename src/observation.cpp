@@ -279,4 +279,41 @@ ObservationScore compare_observations(std::span<const double> t,std::span<const 
     }
     return result;
 }
+
+std::vector<ObservationChange> observation_changes(std::span<const double> t,std::span<const double> y,
+        double period,Modes model,Modes reference,ObservedField field) {
+    const auto a=compare_observations(t,y,period,model,field);
+    const auto b=compare_observations(t,y,period,reference,field);
+    const auto x=phases(t,y,period);
+    const double peak=*std::max_element(y.begin(),y.end());
+    const auto count=std::max(model.size(),reference.size());
+    // ||a|| - ||b|| = <a-b,a+b>/(||a||+||b||). Split only the
+    // difference into modes. In particular, do not assume sampled
+    // sinusoids are orthogonal or fit a spectrum to the measurements.
+    const double scale=std::midpoint(a.rmse,b.rmse);
+    const bool relative=a.relative_rms_pct.has_value();
+    const double rel=relative?std::midpoint(*a.relative_rms_pct,*b.relative_rms_pct):0.;
+    Series raw(x.size()),weighted(x.size()),denom(x.size());
+    for (std::size_t i=0;i<x.size();++i) {
+        const auto mean=std::midpoint(a.predicted[i]-y[i],b.predicted[i]-y[i]);
+        if (scale) raw[i]=(mean/scale)/x.size();
+        if (rel) {
+            denom[i]=field==ObservedField::pressure?y[i]:peak;
+            weighted[i]=(100.*(mean/denom[i])/rel)/x.size();
+        }
+    }
+    std::vector<ObservationChange> result(count);
+    for (std::size_t h=0;h<count;++h) {
+        const auto delta=(h<model.size()?model[h]:Complex{})-(h<reference.size()?reference[h]:Complex{});
+        Sum absolute,normalized;
+        for (std::size_t i=0;i<x.size();++i) {
+            const double dy=h?2.*std::real(delta*std::polar(1.,h*x[i])):delta.real();
+            absolute.add(dy*raw[i]);
+            if (rel) normalized.add(100.*(dy/denom[i])*weighted[i]);
+        }
+        result[h].rmse=absolute.value();
+        if (relative) result[h].relative_rms_pp=normalized.value();
+    }
+    return result;
+}
 } // namespace eon::wave

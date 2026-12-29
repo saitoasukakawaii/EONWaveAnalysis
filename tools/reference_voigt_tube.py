@@ -11,12 +11,20 @@ import numpy as np
 
 from validate_graph9 import dump
 from voigt_tube import (A0, ARCHIVE, C0, CAP, CYCLES, E, FIELDS, H, L, MODULUS, MU, PERIOD, PHI,
-                        R, RD, RHO, RP, SITES, cases, params)
+                        R, RD, RHO, RP, SITES, cases, grid_cases, params)
+
+
+def cycle_steps(cells, ratio):
+    # Fixed-time-step studies may use a nonintegral number of steps per cell.
+    steps = round(cells*ratio)
+    if steps <= 2*ARCHIVE or abs(steps-cells*ratio) > 1.e-8 or steps % 2:
+        raise ValueError("expected an even, integral step count resolving the archive")
+    return steps
 
 
 def setup(key):
     boundary, cells, ratio, amplitude = key
-    steps = ratio*cells
+    steps = cycle_steps(cells, ratio)
     tube = dict(label="tube", sn=1, tn=2, L=L, M=cells, R0=R, E=E, h0=H, Pd=0., Pinit=0.,
                 wellBalancedArtery=True, reconstruction="mc", gamma_profile=2, inlet="Q",
                 outletType="wk3", R1=RP, R2=RD, Cc=CAP, Pout=0., wk3_integration="exponential_mean",
@@ -37,7 +45,7 @@ def setup(key):
 
 def read(folder, key):
     boundary, n, ratio, _ = key
-    steps = n*ratio
+    steps = cycle_steps(n, ratio)
     dt = PERIOD/steps
     samples = 2*steps
     count = len(SITES)
@@ -107,25 +115,27 @@ def solve(exe, dest, key):
         return read(work, key)
 
 
-def run(exe, dest):
+def run(exe, dest, grid=False):
     dest.mkdir(parents=True)
     digest = hashlib.sha256(exe.read_bytes()).hexdigest()
     quality, spectra = [], []
-    for key in cases():
+    for key in (grid_cases() if grid else cases()):
         q, y = solve(exe, dest, key)
         quality.extend(q)
         spectra.extend(y)
         print(*key, f"pressure cycle {max(v['p_cycle'] for v in q):.3g}", flush=True)
     if hashlib.sha256(exe.read_bytes()).hexdigest() != digest:
         raise RuntimeError("reference executable changed during computation")
-    (dest/"voigt-tube-source.sha256").write_text(f"{digest}  {exe.name}\n")
-    dump(dest/"voigt-tube-native.csv", spectra)
-    dump(dest/"voigt-tube-quality.csv", quality)
+    stem = "balance-grid" if grid else "voigt-tube"
+    (dest/f"{stem}-source.sha256").write_text(f"{digest}  {exe.name}\n")
+    dump(dest/f"{stem}-native.csv", spectra)
+    dump(dest/f"{stem}-quality.csv", quality)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path, help="EONCardio1D HREATS-TFBLAB")
     parser.add_argument("dest", type=Path, help="new output directory")
+    parser.add_argument("--grid", action="store_true", help="independent space and time refinement")
     args = parser.parse_args()
-    run(args.executable.resolve(), args.dest)
+    run(args.executable.resolve(), args.dest, args.grid)

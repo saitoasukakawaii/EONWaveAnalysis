@@ -107,11 +107,49 @@ void common() {
     reject([&]{observation_range({},1.);});
 }
 
+void changes() {
+    const Series at_zero{0.},value{2.};
+    const auto field=ObservedField::pressure;
+    // At one timestamp a DC increase and a larger negative first harmonic
+    // partly cancel. Orthogonal-frequency energy accounting would fail.
+    const auto by_mode=observation_changes(at_zero,value,1.,Spectrum{3.,-1.},Spectrum{2.},field);
+    require(by_mode.size()==2);
+    close(by_mode[0].rmse,-1.);
+    close(by_mode[1].rmse,2.);
+    close(by_mode[0].relative_rms_pp.value(),-50.);
+    close(by_mode[1].relative_rms_pp.value(),100.);
+    // Two exact fits on this clock, despite their different spectra.
+    const auto both=observation_changes(at_zero,value,1.,Spectrum{4.,-1.},Spectrum{2.},field);
+    for (const auto& change:both) {
+        close(change.rmse,0.);
+        close(change.relative_rms_pp.value(),0.);
+    }
+    const auto missing=observation_changes(at_zero,Series{-2.},1.,Spectrum{0.},Spectrum{-1.},ObservedField::flow);
+    require(!missing[0].relative_rms_pp);
+    close(missing[0].rmse,1.);
+    reject([&]{observation_changes(at_zero,value,1.,Spectrum{2.},{},field);});
+    reject([&]{observation_changes(at_zero,value,1.,Spectrum{{2.,1.}},Spectrum{2.},field);});
+}
+
 void irregular() {
     const Spectrum model={6.,{.31,-.74},.8,-.44,0.,{-.35,.63}};
     const Series t={-.4,-.23,.03,.15,.181,.63,.74,1.01,1.04},y={4.,6.,5.,4.,5.,9.,4.,4.1,6.};
     for (auto field:{ObservedField::pressure,ObservedField::flow}) {
         const auto score=compare_observations(t,y,1.,model,field,true);
+        const Spectrum other={4.,{.9,-.2},-.7};
+        const auto baseline=compare_observations(t,y,1.,other,field);
+        const auto forward=observation_changes(t,y,1.,model,other,field);
+        const auto reverse=observation_changes(t,y,1.,other,model,field);
+        require(forward.size()==model.size() && forward.size()==reverse.size());
+        double absolute=0.,points=0.;
+        for (std::size_t j=0;j<forward.size();++j) {
+            absolute+=forward[j].rmse;
+            points+=forward[j].relative_rms_pp.value();
+            close(forward[j].rmse,-reverse[j].rmse);
+            close(*forward[j].relative_rms_pp,-*reverse[j].relative_rms_pp);
+        }
+        close(absolute,score.rmse-baseline.rmse);
+        close(points,*score.relative_rms_pct-*baseline.relative_rms_pct);
         const auto& clock=*score.clock;
         const auto range=observation_range(std::array{clock},.24);
         double lo=1e6,hi=0;
@@ -141,6 +179,7 @@ void irregular() {
 
 int main() {
     fit();
+    changes();
     common();
     irregular();
 }

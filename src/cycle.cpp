@@ -1,5 +1,6 @@
 #include <eonwave/transient.hpp>
 #include <eonwave/third_order.hpp>
+#include "balance_csv.hpp"
 #include "arterial_csv.hpp"
 #include "observation_csv.hpp"
 #include "fft.hpp"
@@ -15,8 +16,11 @@ using namespace eon::wave::csv;
 namespace {
 constexpr auto usage="eon-periodic GRAPH.csv LOADS.csv INFLOW.csv NEW_DIR --resistance total|distal|pure|explicit\n"
     "  [--area] [--ends] [--match-ac] [--second-order|--third-order] [--sites FILE.csv] [--wall-reference PA|--mean-wall PA]\n"
+    "  [--harmonic-balance [--balance-tol E] [--balance-iterations N] [--balance-history M]\n"
+    "                      [--balance-refine N] [--balance-oversample N] [--balance-doublings N]\n"
+    "                      [--balance-shift S] [--balance-memory-mib N] [--balance-tail]]\n"
     "  [--wall-time S] [--walls FILE.csv] [--rho KG_M3] [--mu PA_S] [--profile GAMMA|womersley] [--pout PA] [--bins N] [--drive-bins K] [--cycles N --substeps K]\n"
-    "  [--observations FILE.csv [--fit-bins K] [--clock-bound S]]\n";
+    "  [--observations FILE.csv [--fit-bins K] [--clock-bound S] [--observation-changes]]\n";
 
 using Sites=std::vector<std::size_t>;
 Sites select_sites(const char* path,const std::vector<Station>& tree) {
@@ -103,15 +107,13 @@ void endpoints(const fs::path& path,const std::vector<SegmentEnds>& ports,const 
     }
     out.close();
 }
-struct Changes { std::size_t pressure{},flow{}; };
-Changes correction_tables(const fs::path& dir,const auto& sol,const std::vector<Station>& tree,
-                          const Sites& sites,const SecondOrderSolution* previous=nullptr) {
-    Changes counts;
-    auto harmonics=output(dir/(previous?"third_order_harmonics.csv":"second_order_harmonics.csv"));
+void nonlinear_harmonics(const fs::path& path,const std::vector<SecondOrderBin>& bins,
+                         const std::vector<Station>& tree,const Sites& sites) {
+    auto harmonics=output(path);
     harmonics<<"hz,id,p_start_re,p_start_im,q_start_re,q_start_im,p_mid_re,p_mid_im,q_mid_re,q_mid_im,"
                "p_end_re,p_end_im,q_end_re,q_end_im,total_start_re,total_start_im,total_end_re,total_end_im,"
                "area_mid_re,area_mid_im\n";
-    for (const auto& b:sol.bins) for (auto i:sites) {
+    for (const auto& b:bins) for (auto i:sites) {
         const auto& x=b.fields[i];
         harmonics<<b.hz<<','<<tree[i].id;
         for (auto v:{x.start_p,x.start_q,x.mid_p,x.mid_q,x.p,x.q,x.start_total,x.total,x.mid_area})
@@ -119,6 +121,13 @@ Changes correction_tables(const fs::path& dir,const auto& sol,const std::vector<
         harmonics<<'\n';
     }
     harmonics.close();
+}
+struct Changes { std::size_t pressure{},flow{}; };
+Changes correction_tables(const fs::path& dir,const auto& sol,const std::vector<Station>& tree,
+                          const Sites& sites,const SecondOrderSolution* previous=nullptr) {
+    Changes counts;
+    nonlinear_harmonics(dir/(previous?"third_order_harmonics.csv":"second_order_harmonics.csv"),
+                         sol.bins,tree,sites);
     if (previous) {
         auto scales=output(dir/"third_order_scale.csv");
         scales<<"id,p_cubic_rms_pa,q_cubic_rms_m3_s,p_quadratic_rms_pa,q_quadratic_rms_m3_s\n";
@@ -142,6 +151,7 @@ Changes correction_tables(const fs::path& dir,const auto& sol,const std::vector<
     }
     return counts;
 }
+
 void quadratic_scales(const fs::path& dir,const SecondOrderSolution& sol,const std::vector<Station>& tree) {
     auto changes=output(dir/"second_order_scale.csv");
     changes<<"id,max_pressure_ratio,max_velocity_ratio,panels_per_half,product_samples,"
@@ -237,6 +247,7 @@ int main(int argc,char** argv) try {
     if (argc==2 && std::string_view(argv[1])=="--help") {std::cout<<usage;return 0;}
     if (argc<5) {std::cerr<<usage;return 2;}
     LinearModel model;
+    BalanceOptions options;
     OperatingWall wall;
     ObservationOptions comparison;
     unsigned bins=64,beats=0,steps=16;
@@ -251,8 +262,12 @@ int main(int argc,char** argv) try {
         if (arg=="--match-ac") {match_ac=true;continue;}
         if (arg=="--second-order") {quadratic=true;continue;}
         if (arg=="--third-order") {cubic=true;continue;}
+        if (arg=="--harmonic-balance") {options.requested=true;continue;}
+        if (arg=="--balance-tail") {options.set(arg,nullptr);continue;}
+        if (arg=="--observation-changes") {comparison.set(arg,nullptr);continue;}
         if (i+1==argc) throw std::invalid_argument("missing option value");
         if (arg=="--rho") model.rho=number(argv[i+1]);
+        else if (arg.starts_with("--balance-")) options.set(arg,argv[i+1]);
         else if (arg=="--observations" || arg=="--fit-bins" || arg=="--clock-bound")
             comparison.set(arg,argv[i+1]);
         else if (arg=="--sites") {
@@ -277,7 +292,8 @@ int main(int argc,char** argv) try {
         ++i;
     }
     if (match_ac && !bins) throw std::invalid_argument("--match-ac requires positive harmonics");
-    comparison.check(bins);
+    options.check();
+    comparison.check(bins,quadratic || cubic || options.requested);
     if (drive_bins && *drive_bins>bins) throw std::invalid_argument("--drive-bins must not exceed --bins");
     if (mode!="total" && mode!="distal" && mode!="pure" && mode!="explicit")
         throw std::invalid_argument("specify --resistance total, distal, pure or explicit");
@@ -324,13 +340,16 @@ int main(int argc,char** argv) try {
     std::optional<ThirdOrderSolution> third;
     std::optional<SecondOrderSolution> second_only;
     std::optional<PeriodicSolution> baseline;
+    std::optional<BalanceSolution> balance;
+    if (options.requested) balance=solve_harmonic_balance(tree,loads,q,dt,bins,model,options.settings);
     if (cubic) third=solve_third_order(tree,loads,q,dt,bins,model);
     else if (quadratic) second_only=solve_second_order(tree,loads,q,dt,bins,model);
-    else baseline=solve_periodic(tree,loads,q,dt,bins,model);
+    else if (!balance) baseline=solve_periodic(tree,loads,q,dt,bins,model);
     const auto* second=third?&third->second:second_only?&*second_only:nullptr;
-    const auto& full=second?second->linear:*baseline;
+    const auto& full=second?second->linear:balance?balance->linear:*baseline;
     ObservationTable observations;
-    observations.prepare(comparison,tree,times.front(),full,second,third?&*third:nullptr);
+    observations.prepare(comparison,tree,times.front(),full,second,third?&*third:nullptr,
+                         balance?&*balance:nullptr);
     auto control=tree;
     double y=0,cc=0,cp=0;
     auto outlets=loads.size();
@@ -351,23 +370,25 @@ int main(int argc,char** argv) try {
     const auto matched=solve_periodic(control,{},q,dt,bins,model);
     std::optional<PeriodicSolution> absorbing;
     if (match_ac) absorbing=solve_periodic(control,{},q,dt,bins,model,HarmonicLoads::matched);
-    std::vector<Series> full_areas,matched_areas,absorbing_areas,second_areas,third_areas;
+    std::vector<Series> full_areas,matched_areas,absorbing_areas,second_areas,third_areas,balance_areas;
     if (area) for (auto i:sites) {
         full_areas.push_back(full.midpoint_area(i));
         matched_areas.push_back(matched.midpoint_area(i));
         if (absorbing) absorbing_areas.push_back(absorbing->midpoint_area(i));
         if (second) second_areas.push_back(second->midpoint_area(i));
         if (third) third_areas.push_back(third->midpoint_area(i));
+        if (balance) balance_areas.push_back(balance->midpoint_area(i));
     }
     std::optional<CharacteristicTree> transient;
     if (beats) transient.emplace(tree,loads,dt/steps,model.rho,model.outflow_pa);
     // A steady pressure gradient can give a nonpositive distal area even
     // if every midpoint is admissible. Validate before publishing files.
-    std::vector<SegmentEnds> full_ports,second_ports,third_ports;
+    std::vector<SegmentEnds> full_ports,second_ports,third_ports,balance_ports;
     if (ends) for (auto i:sites) if (i) {
         full_ports.push_back(full.endpoints(i,area));
         if (second) second_ports.push_back(second->endpoints(i,area));
         if (third) third_ports.push_back(third->endpoints(i,area));
+        if (balance) balance_ports.push_back(balance->endpoints(i,area));
     }
     if (!fs::create_directories(dir)) throw std::runtime_error("output directory exists");
     observations.write(dir);
@@ -404,6 +425,14 @@ int main(int argc,char** argv) try {
         signals(dir/"third_order.csv",*third,tree,times,third_areas,sites);
         if (ends) endpoints(dir/"third_order_ends.csv",third_ports,tree,times,sites,area,true);
         counts=correction_tables(dir,*third,tree,sites,second);
+    }
+    if (balance) {
+        signals(dir/"balance.csv",*balance,tree,times,balance_areas,sites);
+        if (ends) endpoints(dir/"balance_ends.csv",balance_ports,tree,times,sites,area,true);
+        nonlinear_harmonics(dir/"balance_harmonics.csv",balance->bins,tree,sites);
+        if (!balance->tail.empty())
+            nonlinear_harmonics(dir/"balance_tail_harmonics.csv",balance->tail,tree,sites);
+        balance_diagnostics(dir,*balance,tree);
     }
     if (absorbing) {
         signals(dir/"matched_ac.csv",*absorbing,tree,times,absorbing_areas,sites);
@@ -452,12 +481,12 @@ int main(int argc,char** argv) try {
         resistors.close();
     }
     auto report=output(dir/"report.md");
-    report<<"# Periodic linear arterial network\n\n"
+    report<<(balance || second?"# Periodic arterial network\n\n":"# Periodic linear arterial network\n\n")
           <<"Prescribed inlet flow. Terminal resistance mode is "
           <<mode<<". See "<<(mode=="pure"?"resistors.csv":"rcr.csv")
           <<" for the loads and tree.csv for "
             "the reference areas and speed sources. Piecewise uniform tubes, continuous "
-            "junction pressure and conserved flow. No local junction losses.\n\n"
+            "static pressure in the linear model and conserved flow at junctions. No local junction losses.\n\n"
           <<"Density "<<model.rho<<" kg/m^3, dynamic viscosity "<<model.viscosity
           <<(model.friction==Friction::womersley?" Pa s, velocity profile ":" Pa s, profile exponent ");
     write_profile(report,model)<<", downstream pressure "
@@ -471,7 +500,9 @@ int main(int argc,char** argv) try {
             "tree.csv retains elastic speeds for reference.\n\n"
           <<"Half-open period "<<times.size()*dt<<" s, "<<1/dt<<" Hz. Rectangular DFT "
             "retains DC and "<<bins<<" positive harmonics. No added phase on retained "
-            "harmonics. Truncation can cause ringing. No acquisition timing bound supplied.\n";
+            "harmonics. Truncation can cause ringing.";
+    if (!comparison.clock) report<<" No acquisition timing bound supplied.";
+    report<<'\n';
     wall.report(report);
     observations.report(report);
     if (ends)
@@ -505,6 +536,7 @@ int main(int argc,char** argv) try {
                 "and the size of the individual terms. Shrinking increments alone do not establish accuracy.\n";
     if (third && ends)
         report<<"\nthird_order_ends.csv gives both static and total pressure through order three.\n";
+    if (balance) options.describe(report,*balance,ends);
     if (selection)
         report<<"\nWaveform, startup, harmonic and propagation tables select "<<sites.size()
               <<" of "<<tree.size()<<" stations, including root. See sites.csv for ids. "
@@ -527,6 +559,11 @@ int main(int argc,char** argv) try {
     report.close();
     std::cout<<"Solved "<<tree.size()-1<<" segments, "<<outlets<<" outlets, "<<bins<<" harmonics\n";
     return 0;
+} catch (const std::ios_base::failure& e) {
+    std::cerr<<"eon-periodic: output incomplete";
+    if (argc>4) std::cerr<<" in "<<argv[4];
+    std::cerr<<". Check free space and write permissions. "<<e.what()<<'\n';
+    return 1;
 } catch (const std::exception& e) {
     std::cerr<<"eon-periodic: "<<e.what()<<'\n';
     return 1;

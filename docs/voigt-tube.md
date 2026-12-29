@@ -1,5 +1,7 @@
 # 用正负双频激励检验 Voigt 直管的三阶响应
 
+另见[谐波平衡与时空网格复算](balance-validation.md#直管的频带与参考网格)，将下述 58 例与保留 12、48 阶的周期解比较，并增设 12 组独立时间步和空间网格的时域对照。
+
 在最细网格上，入口速度幅值参数为 $+0.60$ m/s 时，加入[三阶修正](third-order.md)使整拍流量误差从 **1.647% 降到 0.421%**。这个算例比较同一管壁模型的频域摄动解与非线性时域解。它能检查各阶项的实现，实验数据上的表现另见 [37 段硅胶管网](voigt37.md)。
 
 [整拍误差](../validation/voigt-tube.csv) · [各阶增量](../validation/voigt-tube-coefficients.csv) · [频带](../validation/voigt-tube-bands.csv) · [网格与时间步](../validation/voigt-tube-grid.csv)

@@ -61,6 +61,20 @@ ObservationScore compare_observations(std::span<const double> times,std::span<co
                                       double period_s,std::span<const Complex> simulated,
                                       ObservedField field,bool clock=false);
 
+// Signed contributions to model minus reference error, at the original
+// timestamps. Sum over DC and positive harmonics to recover the RMSE
+// change and, when defined, the change in percentage points.
+struct ObservationChange {
+    double rmse;
+    Scalar relative_rms_pp;
+};
+
+// Unequal bands are zero-extended. The symmetric split uses both full
+// residuals, so cross terms on a nonuniform clock are included.
+std::vector<ObservationChange> observation_changes(std::span<const double> times,
+        std::span<const double> measured,double period_s,std::span<const Complex> model,
+        std::span<const Complex> reference,ObservedField field);
+
 struct ObservationRange {
     double minimum,maximum;  // outer bounds, in % or percentage points
     double min_gap,max_gap;  // distances to sampled witnesses

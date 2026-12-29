@@ -4,13 +4,23 @@
 
 ## 开发中 · 非线性传播与周期收敛
 
+`eon-periodic --harmonic-balance` 在给定频带内[求解非线性管树](docs/harmonic-balance.md)，逐段检查质量、动量、功率和两次采样之间的速度上界。默认仍为线性解，可同时计算二、三阶修正。
+
+[独立复算和实测对照](docs/balance-validation.md)中，ADAN56 保留 64 阶时，相对公开 FVM 的 12 处平均流量误差从三阶的 2.284% 降到 0.153%。37 段硅胶管网的八处实测流量中，固定 Voigt 壁后，谐波平衡的整拍误差比线性平均高 0.248 个百分点。
+
+[九段动脉的双向网格检查](docs/jcj9.md#谐波平衡与两套网格)中，每段 257 片的流量与 3,235 单元时域解相差 0.00738%。时域网格最后一次加密引起的带内变化为 0.00700%，解读小差异时需要考虑参照本身的分辨率。
+
+![谐波平衡法的带宽、时空网格与实测流量比较](validation/balance.svg)
+
 `eon-periodic --third-order` 保留线性和二阶结果，附加[三阶解和增量检查](docs/third-order.md)。`--drive-bins` 单独设置入口频带。[九段动脉的 68 拍复算](docs/jcj9.md)中，三阶把整拍流量误差从二阶的 0.434% 降至 0.127%。[公开基准](validation/cubic.svg)中 ADAN56 保留 64 阶时，12 处平均流量误差对 FVM 从 1.79% 升至 2.28%。建议结合入口频带和各阶增量判断。
 
 两种修正均支持分段 Voigt 壁。[37 段硅胶管网](docs/voigt37.md)的八处实测流量中，三阶解从弹性壁换成 Voigt 壁后，第 5–20 次谐波的平均幅值误差从 8.72% 降到 4.58%。固定 Voigt 壁，整拍 RMS 误差从线性的 13.35% 升至三阶的 13.60%。
 
-[58 个 Voigt 直管算例](docs/voigt-tube.md)用正负双频激励和非线性时域解检验各阶修正。另提供实验性 C++ 接口 [`solve_harmonic_balance`](include/eonwave/harmonic_balance.hpp)，求解非线性周期响应并将乘积网格的采样点数加倍以复核残差。残差收敛后仍需检查空间网格和谐波截断误差。
+[58 个直管算例](docs/voigt-tube.md)用正负双频激励和非线性时域解检验各阶修正。C++ 接口 [`solve_harmonic_balance`](include/eonwave/harmonic_balance.hpp) 将乘积网格的采样点数加倍以复核残差。残差收敛后仍需检查空间网格和谐波截断误差。
 
 `eon-periodic --observations FILE.csv --fit-bins 20 --clock-bound .005` 直接在[原始观测时刻](docs/observations.md)比较模型，对所有站点和模型施加同一时移。上述八站平均流量误差在 ±5 ms 内始终以线性更小，压力的排序随时移改变。
+
+比较多个模型时，加 `--observation-changes` 可[逐阶分解整拍误差的变化](docs/observations.md#哪些谐波改变了整拍误差)。Voigt 壁下，谐波平衡相对线性的八站平均流量误差增量中，第 1–4 次谐波贡献约 0.195 个百分点。
 
 ## 开发中 · 压力–面积拟合与传播时间
 

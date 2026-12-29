@@ -47,12 +47,35 @@
 - `fixed` 保留原 10 mm 网格目标及原积分法，固定步长 250 µs。`balanced` 采用 211 个单元、MC 重构、平衡格式、`exponential_mean` 与 125 µs 步长。[冷启动核对](../validation/jcj9-tuning.csv)两者均用 9 次参数评估，在第 68 拍通过，舒张压和脉压相对差均低于 0.0013%。
 - 随后把每组 $R_p,R_d,C$ 固定不动，各自重新做 815 单元、变步长、68 拍计算。对各自的细网格参照，[三阶中点压力和流量误差](../validation/jcj9-transfer.csv)约为 0.044%、0.124%。这里衡量给定负载后的波形一致性。CSV 最后两列为频域入口极值，与前述原生校准网格上的入口面极值分别保存。
 
+## 谐波平衡与两套网格
+
+继续使用历史五组负载与相同的入口。按[周期漂移与渐近误差的区别](https://arxiv.org/pdf/2102.00107#page=6)，分别检查末两拍差、时间与空间离散、管道几何分片。以下以[版本 A](../validation/jcj9-sources.sha256)在 815 个单元上的解为起点，另取 0.375 和 0.1875 mm 的网格目标。每段单元数向上取奇数，保留中点。三次计算的 MC、平衡格式、CFL 0.5 与 RCR 积分方式相同。变步长随网格改变，无法由这组结果单独估计时间误差。[两次加密](../validation/balance9-levels.csv)的末两拍最大相对差均在 $4.33\times10^{-8}$ 以内。
+
+[谐波平衡](harmonic-balance.md)与三阶解均采用平均压力几何、96 阶入口和响应。下表为九个中点的整拍相对 L² 百分数，包含直流。列名中的片数均为**每段**的几何分片数。
+
+| 时域单元数 | 三阶流量，129 片 | 谐波平衡流量，129 片 | 谐波平衡流量，257 片 | 谐波平衡压力，257 片 | 谐波平衡面积，257 片 |
+|---:|---:|---:|---:|---:|---:|
+| 815 | 0.12747 | 0.02814 | 0.02784 | 0.006804 | 0.000932 |
+| 1,623 | 0.12154 | 0.01469 | 0.01424 | 0.003485 | 0.000479 |
+| 3,235 | 0.11907 | 0.00813 | 0.00738 | 0.001927 | 0.000267 |
+
+**最后一次时域加密带来的变化，与两种方法之间的差接近。** [逐级对照](../validation/balance9-grid.csv)只比较直流至 96 次，将九站的波形拼接成实向量。令 $a,b$ 为同一方法加密前后的结果，$c$ 为另一方法的最细解。`step_pct` 和 `after_pct` 分别为 $\|a-b\|$、$\|b-c\|$ 除以 $\|c\|$ 的百分数，`cosine` 是 $a-b$ 与 $b-c$ 的夹角余弦。时域从 1,623 到 3,235 单元，流量变化 0.00700%，与 257 片解相差 0.00732%，余弦 0.968。频域从 129 到 257 片，流量变化 0.00185%。两次比较各自的分母不同。这里的 0.00738% 不能解释为相对连续解的误差上限。
+
+[整拍误差分解](../validation/balance9-split.csv)单独列出直流、1–96 阶及更高次。各项均以时域整拍二范数归一，平方和等于总误差的平方。257 片对 3,235 个单元的流量三项为 0.000115%、0.007318%、0.000942%。[新增参照频谱](../validation/balance9-native.csv)仅存至 96 次，以上的[剩余 RMS](../validation/balance9-tail.csv)足以计算整拍差，但缺少在两套时域网格间逐频相减所需的相位。
+
+历史负载、257 片时还可用[端口功率](harmonic-balance.md#末端负载吸收多少功率)交叉检查。以共同流出压为零，入口静压功率 0.78660 W，动能通量 0.00866 W。五个 RCR 的近、远端电阻分别耗散 0.32813 和 0.44692 W，出口动能通量合计 0.01307 W。两端之差约 7.15 mW，与沿程摩擦的积分一致。五个电容的周期平均储能共 0.93155 J，整拍净变化为零。
+
+固定 129 片和 96 阶，将前述 `fixed` 与 `balanced` 两组新校准的 RCR 分别代入。对各自 815 单元参照，谐波平衡流量差分别为 0.0280985% 和 0.0280992%，三阶为 0.12432% 和 0.12434%。两组负载来自同一压力目标，不能把它们视为独立的生理样本。
+
+[全部评分，比例值](../validation/balance9-scores.csv) · [129 片的逐站对照](../validation/balance9-sites.csv) · [积分方程和功率](../validation/balance9-power.csv)
+
 ## 复算
 
 仅使用内置频谱需要 Python 标准库和 `eon-periodic`。输出目录使用新路径。
 
 ```sh
 python3 tools/validate_jcj9.py build/eon-periodic results/jcj9 --check
+python3 tools/validate_balance9.py build/eon-periodic results/balance9
 python3 tools/plot_jcj9.py validation results/jcj9/jcj9.svg
 ```
 
@@ -62,4 +85,7 @@ python3 tools/plot_jcj9.py validation results/jcj9/jcj9.svg
 python3 tools/reference_jcj9.py "$SOLVER_A" results/native9-archive
 python3 tools/validate_jcj9.py build/eon-periodic results/jcj9-native --reference results/native9-archive
 python3 tools/reference_jcj9_tuning.py "$SOLVER_B" build/eon-periodic results/jcj9-tuning
+python3 tools/reference_balance9.py "$SOLVER_A" results/refined9
+python3 tools/validate_balance9.py build/eon-periodic results/balance9-native \
+  --refined results/refined9 --transfer results/jcj9-tuning
 ```
